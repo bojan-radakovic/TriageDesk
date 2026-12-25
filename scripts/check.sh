@@ -135,7 +135,8 @@ compose() (
   for i in {1..10}; do agent "$token" POST "tickets/$first/reply" -H 'Idempotency-Key: r1' --data '{}' >"$answers/$i" & pids+=($!); done
   for pid in "${pids[@]}"; do wait "$pid" || fail "a request got no answer"; done
   [ "$(for i in {1..10}; do cat "$answers/$i"; echo; done | sort -u | grep -c .)" = 1 ] && grep -q 'which invoice' "$answers/1" || fail "want the same answer 10 times"
-  sleep 3
+  for _ in {1..40}; do [ "$(sql 'SELECT COUNT(sent_at) FROM replies')" = 1 ] && break; sleep 0.5; done
+  sleep 4 # the worker looks for work every 3 seconds, so a second mail would come now
   [ "$(docker compose logs --no-log-prefix worker | grep -c 'Subject: Re: Invoice is wrong')" = 1 ] || fail "want one mail"
 
   echo "== without live events and search the rest still works"
