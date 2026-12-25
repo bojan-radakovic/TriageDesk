@@ -4,10 +4,15 @@ use App\Models\Team;
 use App\Models\Ticket;
 use App\Models\User;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Queue;
 
 use function Pest\Laravel\assertDatabaseCount;
 use function Pest\Laravel\travel;
 use function Pest\Laravel\withToken;
+
+beforeEach(function (): void {
+    Queue::fake();
+});
 
 function createTeam(string $email = 'ana@acme.example'): int
 {

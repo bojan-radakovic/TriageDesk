@@ -13,8 +13,10 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property int $id
  * @property string $name
  * @property string $webhook_secret
+ * @property list<string> $categories
+ * @property float $confidence_threshold
  */
-#[Fillable(['name', 'webhook_secret'])]
+#[Fillable(['name', 'webhook_secret', 'categories', 'confidence_threshold'])]
 #[Hidden(['webhook_secret'])]
 class Team extends Model
 {
@@ -35,6 +37,6 @@ class Team extends Model
 
     protected function casts(): array
     {
-        return ['webhook_secret' => 'encrypted'];
+        return ['webhook_secret' => 'encrypted', 'categories' => 'array', 'confidence_threshold' => 'float'];
     }
 }

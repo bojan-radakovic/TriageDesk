@@ -3,6 +3,8 @@
 namespace App\Models;
 
 use App\Enums\Channel;
+use App\Enums\NeedsHumanReason;
+use App\Enums\Priority;
 use App\Enums\TicketStatus;
 use Database\Factories\TicketFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
@@ -21,6 +23,13 @@ use Illuminate\Support\Carbon;
  * @property string $subject
  * @property string $body
  * @property string $customer_email
+ * @property string|null $category
+ * @property Priority|null $priority
+ * @property string|null $language
+ * @property string|null $summary
+ * @property string|null $suggested_reply
+ * @property float|null $triage_confidence
+ * @property NeedsHumanReason|null $needs_human_reason
  * @property Carbon $created_at
  * @property-read Team $team
  */
@@ -38,6 +47,12 @@ class Ticket extends Model
 
     protected function casts(): array
     {
-        return ['status' => TicketStatus::class, 'channel' => Channel::class];
+        return [
+            'status' => TicketStatus::class,
+            'channel' => Channel::class,
+            'priority' => Priority::class,
+            'triage_confidence' => 'float',
+            'needs_human_reason' => NeedsHumanReason::class,
+        ];
     }
 }

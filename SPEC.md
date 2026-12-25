@@ -108,6 +108,7 @@ Only the server sets `new` and `triaged`. An agent can move a ticket between `op
   it cannot close, and the system prompt says so.
 - Emails and phone numbers in the subject and body are masked before the text is sent to the
   model. Names and addresses are not. The database and the search index keep the original.
+- The model gets at most 20,000 characters of the body, so one message cannot cost much.
 - Suggested replies are never sent automatically. An agent accepts or edits a reply;
   sending goes through the `log` mail driver.
 
