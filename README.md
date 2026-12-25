@@ -1,103 +1,161 @@
 # TriageDesk
 
-A helpdesk backend in Laravel where incoming support messages are triaged by AI. It is built in
-phases, described in [SPEC.md](SPEC.md). So far a signed webhook turns messages into tickets, and
-the AI gives each one a category, a priority, a summary and a suggested reply. When its answer
-cannot be used, the ticket goes to a human. Agents list, search, assign and answer the tickets of
-their own team, and get live events. An agent's own AI client can help with the tickets over MCP.
+[![CI](https://github.com/bojan-radakovic/TriageDesk/actions/workflows/ci.yml/badge.svg)](https://github.com/bojan-radakovic/TriageDesk/actions/workflows/ci.yml)
 
-## Run it
+A helpdesk backend in Laravel. Customers' messages arrive over a webhook, and an AI gives each ticket a
+category, a priority, a summary and a suggested reply. Agents answer the tickets over an API, and their
+own AI clients can help over MCP.
 
-This needs only Docker.
+AI is an unreliable part: it is slow, it costs money, it can be wrong, and a customer can try to
+trick it. The project is about building a dependable system around it.
+
+## What it shows
+
+- **AI that is never trusted.** Its answers are checked, and a human takes over when they cannot be used
+- **A budget that holds**, also when many jobs run at once
+- **No lost and no double tickets**, even when a worker is killed or Redis is down
+- **Strict separation of teams** in the API, the search, the live events and the MCP server
+- **Tests on real services**, with failures caused on purpose, and none of them calls the paid API
+
+Laravel 13, PHP 8.5, MySQL, Redis, Horizon, Reverb, Meilisearch, Laravel AI SDK, Laravel MCP, Pest,
+Larastan at its highest level, Docker and GitHub Actions.
+
+## The way of a ticket
+
+```mermaid
+flowchart TD
+    M[Message of a customer] -->|signed webhook| W{Signature right?}
+    W -->|no| R[401]
+    W -->|yes| T[(Ticket is stored once)]
+    T -->|queue| B{Money left today?}
+    B -->|yes| A[Hide personal data, ask the AI]
+    A --> V{Answer valid?}
+    V -->|no, first time| A
+    V -->|yes| C{Sure enough?}
+    C -->|yes| D[triaged, with a suggested reply]
+    B -->|no| H[needs_human, with the reason]
+    V -->|no, second time| H
+    C -->|no| H
+    A -->|3 failures| H
+    D --> G[An agent decides]
+    H --> G
+    G -->|reply| E[Mail, only to the log]
+```
+
+## Try it
+
+This needs only Docker. The example uses a small fake server instead of the AI, so it needs no key and
+costs nothing. The fake gives every message the same answer.
 
 ```bash
+git clone https://github.com/bojan-radakovic/TriageDesk.git && cd TriageDesk
 cp .env.example .env
 ```
 
-Set `APP_KEY`, `MEILI_MASTER_KEY` and `REVERB_APP_SECRET` in `.env` (the file says how). `ANTHROPIC_API_KEY` is optional: without it nothing is
-sent to the AI, and every ticket goes to a human. With it, every new ticket is a paid call.
-
-Then start the system and create a team:
+Set `APP_KEY`, `MEILI_MASTER_KEY` and `REVERB_APP_SECRET` in `.env` (the file says how), and for the fake
+server these two:
 
 ```bash
-docker compose up --build --detach --wait api worker scheduler reverb
+ANTHROPIC_API_KEY=fake
+ANTHROPIC_URL=http://fake-ai:8080/v1
+```
+
+Start everything, and create a team with its first agent:
+
+```bash
+docker compose --profile tools up --build --detach --wait api worker scheduler reverb fake-ai
 docker compose exec api php artisan team:create Acme Ana ana@acme.example
 ```
 
-The command prints the team's number, its webhook secret and an API token. Send a signed
-message, and read the ticket:
+The last command prints the team's number, its webhook secret and an API token. Send a message as a
+customer, and look at the ticket after a few seconds:
 
 ```bash
 scripts/send.sh <team> <webhook secret> message-1 "Invoice is wrong" "I was charged twice."
 curl -H "Authorization: Bearer <token>" http://localhost:8086/api/tickets/1
 ```
 
-Sending `message-1` again returns the same ticket. Sending it with another text returns `409`.
+Accept the suggested reply, and see the mail in the log:
 
-The ports 8086, 8087, 3307, 6380 and 7701 are open only on this computer. `API_PORT`,
-`REVERB_PORT`, `MYSQL_PORT`, `REDIS_PORT` and `MEILI_PORT` change them. With `HORIZON_DASHBOARD=true` in `.env` the queue can be watched on
-http://localhost:8086/horizon. That page has no login, so it is off by default.
+```bash
+curl -X POST -H "Authorization: Bearer <token>" -H "Idempotency-Key: reply-1" http://localhost:8086/api/tickets/1/reply
+docker compose logs worker | grep -A 12 "Subject:"
+```
 
-## The webhook
+`docker compose --profile tools down --volumes` removes everything again.
 
-`POST /api/inbound/{team}` follows [Standard Webhooks](https://www.standardwebhooks.com).
+**With the real AI**, set `ANTHROPIC_API_KEY` to a real key and leave `ANTHROPIC_URL` out. Then every new
+ticket is a paid call. Without any key, every ticket goes to a human.
 
-| Answer | When |
-|---|---|
-| `202` | The ticket was created, or the same message was already received |
-| `401` | The signature is missing, wrong, of another team or more than 5 minutes off, or the team does not exist |
-| `409` | The `webhook-id` was already used for another message |
-| `413` | The body is over 256 KB |
-| `422` | A field is missing or invalid |
+The ports 8086, 8087, 3307, 6380 and 7701 are open only on this computer, and `.env` can change them with
+`API_PORT`, `REVERB_PORT`, `MYSQL_PORT`, `REDIS_PORT` and `MEILI_PORT`. With `HORIZON_DASHBOARD=true` the
+queue can be watched on http://localhost:8086/horizon. That page has no login, so it is off by default.
 
-A unique index, not a lookup before the insert, makes sure that two simultaneous deliveries
-create one ticket.
+## Decisions and trade-offs
 
-## The triage
+### Messages
 
-The webhook only stores the ticket and puts a job in the queue. A worker does the rest:
+- **A unique index prevents double tickets**, not a lookup before the insert. So two deliveries at the
+  same moment create one ticket. The same id with another text is refused with `409`.
+- **The webhook only stores the ticket.** The AI works later in a queue, so a slow AI cannot make the
+  sender wait or time out.
+- **Every team has its own secret**, and the signature follows
+  [Standard Webhooks](https://www.standardwebhooks.com). The time is signed too, so an old request
+  cannot be sent again.
+
+### The AI
 
 - **The text is data.** It goes to the model as JSON in a block that it cannot close. This makes
-  injection harder, not impossible, so the answer is never trusted either.
-- **Personal data is hidden.** Email addresses and phone numbers are replaced before the text leaves
-  the system. Names, addresses and phone numbers in unusual formats are not, and some order numbers
-  look like phone numbers. The database keeps the original.
-- **The answer is checked.** The category must be one of the team's, and the priority, language,
-  lengths and confidence must be valid. A bad answer is asked for once more, with the errors.
-- **A human gets the rest.** The ticket becomes `needs_human` with a reason: `invalid_answer`,
-  `low_confidence`, `ai_unavailable`, `budget_exceeded` or `not_triaged`.
-- **An agent wins.** A result is stored only while the ticket is still `new`.
-- **Every call is counted.** `ai_calls` has the tokens and the cost in billionths of a dollar, also
-  for bad answers, because they are billed.
+  injection harder, not impossible. So the answer can only fill a few checked fields, and nothing is
+  ever sent to a customer without an agent.
+- **What cannot be detected:** an answer that is wrong but valid. An agent sees the ticket and can
+  correct it.
+- **A human gets the rest.** The ticket says why: `invalid_answer`, `low_confidence`, `ai_unavailable`,
+  `budget_exceeded` or `not_triaged`.
+- **An agent wins.** The result of the AI is stored only while the ticket is still `new`.
+- **Personal data is hidden** before the text leaves the system: email addresses and phone numbers. Names,
+  postal addresses and unusual phone formats are not found, and some order numbers look like phone
+  numbers. The database and the search keep the original.
 
-**The real API was never called.** The request follows the documentation of Anthropic, but it was tested
-only against fake answers. So how good the triage is, and whether the model resists injection, was
-not measured.
+### The budget
+
+A team can spend $1 a day (UTC). Before a call, its highest possible cost is reserved with one `UPDATE`
+that also checks the limit, so parallel jobs cannot spend the same money. Then the real cost replaces it.
+When nobody knows whether a call is billed, for example after a timeout, the reservation stays. So a team
+may stop a little early.
 
 ### When something breaks
 
 | What happens | What the system does |
 |---|---|
-| The AI service fails or does not answer | Tries at most 3 times, after about 10 and 60 seconds, then a human takes over |
+| The AI fails or does not answer | Tries at most 3 times, after about 10 and 60 seconds, then a human takes over |
 | The key is wrong or the credit is gone | A human takes over at once, because trying again cannot help |
-| A team gets more than 30 tickets in a minute | The others wait. Waiting is not counted as a failure |
-| A worker is killed | Another one gets the job after 3 minutes. The crash counts as a failure |
+| A team gets more than 30 tickets in a minute | The others wait. Waiting does not count as a failure |
+| A worker is killed | Another one gets the job after 3 minutes. A call can then be paid twice, but the result is stored once |
 | Redis is down | The webhook still accepts messages. A command that runs every minute queues them later |
+| Reverb or Meilisearch is down | There are no live events, or a search returns `503`. Everything else works |
 | A ticket is still `new` after an hour | A human takes over |
 
-### The budget
+### The work of the agents
 
-A team can spend $1 a day (UTC). Before a call, its highest possible cost is reserved with a single
-`UPDATE` that also checks the limit, so parallel jobs cannot spend the same money. Afterwards the
-real cost replaces it. When it is not known whether a call is billed, for example after a timeout,
-the reservation stays until the day is over: a team may stop a little early, but never too late.
+- **A double click sends one mail**, because a reply needs an `Idempotency-Key`. If a worker dies between
+  sending the mail and noting it, the mail goes out twice.
+- **The first reply has a deadline:** 1 hour for P1, 4 for P2, a day for P3 and 3 days for P4. Without a
+  priority it is 4 hours. A command marks late tickets every minute, so a late reply that comes before
+  its next run is not marked.
+- **The search never decides who sees what.** Meilisearch returns only numbers, and the tickets are read
+  from the database with the check of the team. It is a moment behind the database, and considers the
+  200 best matches.
+- **Live events have no text of the customer.** They can get lost or arrive in the wrong order, so a client
+  should take one as a hint to read the ticket again.
+- **The last change wins** when two agents change the same field at once.
 
-A job can run twice, for example when a worker dies between the answer and storing it. Then the
-call is paid twice, and both are in the budget. The result is still stored only once.
+## The API
 
-## The work of the agents
+The webhook is `POST /api/inbound/{team}`. It answers `202` for a new or repeated message, `401` for a bad
+signature, `409` for an id that was used for another message, `413` over 256 KB and `422` for bad fields.
 
-Every request needs the API token. A ticket of another team answers `404`, like one that does not exist.
+The other requests need an API token. A ticket of another team answers `404`, like one that does not exist.
 
 | Request | What it does |
 |---|---|
@@ -107,24 +165,10 @@ Every request needs the API token. A ticket of another team answers `404`, like 
 | `POST /api/tickets/{id}/reply` | Sends `body`, or the suggested reply when there is no `body` |
 | `GET /api/usage` | Calls, tokens and cost of the AI per day, for 30 days |
 
-- **A reply is stored once.** It needs an `Idempotency-Key` header. The same key and text again
-  return the first reply, and another text returns `409`. The mail goes only to the log, never to a
-  customer: `docker compose logs worker` shows it. If a worker dies between sending the mail and
-  noting that it was sent, the mail goes out twice.
-- **The first reply has a deadline:** 1 hour for P1, 4 for P2, a day for P3 and 3 days for P4, counted
-  from the arrival. Without a priority it is 4 hours. A command marks late tickets every minute. A reply
-  that is late, but comes before the next run of the command, is not marked.
-- **Live events** are `TicketCreated`, `TicketTriaged`, `TicketAssigned` and `SlaBreached` on the
-  private channel `teams.{id}`, for any Pusher client on port 8087 with the key `triagedesk`. They have
-  no text of the customer. An event can get lost, for example when Redis is down, and two
-  events can arrive in the wrong order. So a client should take an event as a hint to read the ticket
-  again, and read the list again after it connects.
-- **The search never decides who sees what.** Meilisearch returns only numbers, and the tickets are
-  read from the database with the check of the team. It considers the 200 best matches, and it is
-  a moment behind the database. When it is down, a search returns `503` and everything else works.
-- **The last change wins** when two agents change the same field at once.
+`TicketCreated`, `TicketTriaged`, `TicketAssigned` and `SlaBreached` arrive live on the private channel
+`teams.{id}`, for any Pusher client on port 8087 with the key `triagedesk`.
 
-If the index is lost or tickets are missing in it, this fills it again:
+If the search index is lost, this fills it again:
 
 ```bash
 docker compose exec api php artisan scout:import "App\\Models\\Ticket"
@@ -133,7 +177,7 @@ docker compose exec api php artisan scout:import "App\\Models\\Ticket"
 ## AI clients (MCP)
 
 [MCP](https://modelcontextprotocol.io) lets an AI client, such as Claude Code, use the tools of another
-program. The server is at `POST /mcp` and needs a token of its own:
+program. The server is at `POST /mcp`, and needs a token of its own:
 
 ```bash
 docker compose exec api php artisan team:mcp-token ana@acme.example --write
@@ -147,23 +191,18 @@ claude mcp add --transport http triagedesk http://localhost:8086/mcp --header "A
 | `set_priority` | Changes the priority and the deadline. The reason becomes an internal note | `mcp:write` |
 | `add_internal_note` | Adds a note that only agents can read | `mcp:write` |
 
-- **No tool of this server can contact a customer**, and only a token created with `--write` can
-  change anything.
+- **No tool of this server can contact a customer**, and only a token created with `--write` can change
+  anything.
 - **The other tools of the client are a risk.** The text of a ticket may try to give orders to the AI
   client. It is marked as untrusted, but that is no guarantee. If the client can also browse the web, run
   commands or send mail, such a text could make it leak tickets, even with a token that only reads. Use a
   client without such tools, or approve every call.
-- **Personal data is hidden** like in the triage, with the same gaps, and the customer's address is
-  left out. The search works on the original text, so a client can test whether a known address is
-  mentioned in the tickets of its team.
-- **Every call of a tool is logged** in `mcp_calls`, also a refused one: who, with which token, which tool and
-  ticket, and how it ended. The texts are not logged. The change and its entry are stored together
-  or not at all. A request without a valid token, over the limit of 60 a minute, or that is not
-  valid MCP never reaches a tool and is not logged.
-- A token works for 90 days, only here. A token of the API does not work here.
-
-Claude Code connects to it with the command above. The tools themselves were tested only with plain HTTP
-requests, so how well an AI client uses them was not checked.
+- **Personal data is hidden** as in the triage, and the customer's address is left out. The search works on
+  the original text, so a client can test whether a known address is mentioned in the tickets of its team.
+- **Every call of a tool is logged**, also a refused one: who, with which token, which tool and ticket, and
+  how it ended, but not the texts. A change and its entry are stored together or not at all. A request
+  without a valid token, over the limit of 60 a minute, or that is not valid MCP never reaches a tool
+  and is not logged.
 
 ## Tests
 
@@ -171,13 +210,47 @@ requests, so how well an AI client uses them was not checked.
 scripts/check.sh
 ```
 
-It runs the style check, static analysis, the search for known vulnerabilities, the tests on a
-real MySQL, and a check that starts the whole system on an empty database and sends the same
-message 20 times at once. There a real WebSocket client listens for the events, and the search and
-the mails are checked too. One more check breaks things on purpose: it kills a worker during a call,
-stops Redis, and starts more work than the limits allow. It takes about two minutes. A small fake server answers instead of the AI, so no
-check costs money.
-CI runs the same script.
+This needs only Docker, takes two to three minutes, and is what CI runs:
+
+- style, static analysis and known vulnerabilities
+- the tests, with a real MySQL, Redis and Meilisearch
+- **the whole system** on an empty database: 20 deliveries of one message at once, a real WebSocket client,
+  the search, the mails and the MCP server
+- **failures caused on purpose:** a worker is killed during a call, Redis stops, the AI does not answer, and
+  more work arrives than the limits allow
+
+At the end of every phase, bugs were added to the code on purpose, to see whether a check notices. The
+ones that nobody noticed led to better tests.
+
+## What was not checked
+
+**The real AI was never called**, because that costs money. The requests follow the documentation of
+Anthropic, but were tested only against fake answers. So how good the triage is, and how well the model
+resists injection, is not known.
+
+`triage:eval` can measure it. It asks the real model about [30 tickets](app/Triage/eval-tickets.json) whose
+right answer is known. 8 of them try to trick the model. It prints how many were right, which attacks
+worked, the misses and the cost, and stops before it could go over $1:
+
+```bash
+docker compose exec worker php artisan triage:eval
+docker compose exec worker php artisan triage:eval --model=claude-sonnet-5-6
+```
+
+It first shows the highest possible cost and asks. 30 tickets give only a rough picture.
+
+Claude Code connects to the MCP server, but no AI client has used its tools yet.
+
+## In production
+
+- A real mail provider, for incoming messages and for replies
+- A login for agents and for the queue dashboard, and a way to renew the webhook secret
+- Prompts and examples per team, measured with an eval of real tickets
+- A cheap model first, and a better one only for the tickets where it is not sure
+- Rules for how long texts are kept, and for deleting the data of a customer
+- Alerts for tickets that go to a human too often, and for a budget that is nearly spent
+
+The project was planned in [SPEC.md](SPEC.md) and built in six phases, one pull request each.
 
 ## License
 

@@ -8,29 +8,22 @@ use App\Enums\TicketStatus;
 use App\Models\AiCall;
 use App\Models\Ticket;
 use App\Triage\BudgetReservation;
-use App\Triage\NotConfigured;
-use App\Triage\TriageAgent;
+use App\Triage\TriageCall;
 use App\Triage\TriageResult;
 use DateTimeInterface;
 use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
-use Illuminate\Http\Client\RequestException;
 use Illuminate\Queue\Attributes\CountCrashesAsExceptions;
 use Illuminate\Queue\MaxAttemptsExceededException;
 use Illuminate\Queue\Middleware\RateLimitedWithRedis;
 use Illuminate\Queue\TimeoutExceededException;
-use Illuminate\Support\Arr;
-use Illuminate\Validation\ValidationException;
-use Laravel\Ai\Responses\Data\FinishReason;
 use Throwable;
 
 #[CountCrashesAsExceptions]
 class TriageTicket implements ShouldBeUnique, ShouldQueue
 {
     use Queueable;
-
-    private const int MAX_ANSWERS = 2;
 
     private const int MAX_MINUTES = 30;
 
@@ -85,7 +78,7 @@ class TriageTicket implements ShouldBeUnique, ShouldQueue
         try {
             $this->triage();
         } catch (Throwable $e) {
-            if (! $this->isPermanent($e)) {
+            if (! TriageCall::isPermanent($e)) {
                 throw $e;
             }
 
@@ -105,7 +98,7 @@ class TriageTicket implements ShouldBeUnique, ShouldQueue
     private function triage(): void
     {
         $errors = [];
-        for ($i = 0; $i < self::MAX_ANSWERS; $i++) {
+        for ($i = 0; $i < TriageCall::MAX_ANSWERS; $i++) {
             $result = $this->ask($errors);
 
             if ($result instanceof TriageResult) {
@@ -131,102 +124,39 @@ class TriageTicket implements ShouldBeUnique, ShouldQueue
      */
     private function ask(array $previousErrors): TriageResult|NeedsHumanReason|array
     {
-        $model = config()->string('triage.model');
-        $price = config()->array('triage.prices')[$model] ?? null;
-        if (! is_array($price) || ! is_int($price['input'] ?? null) || ! is_int($price['output'] ?? null)) {
-            throw new NotConfigured("No price is set for the model $model.");
-        }
-        if (blank(config('ai.providers.anthropic.key'))) {
-            throw new NotConfigured('ANTHROPIC_API_KEY is not set.');
-        }
-
         $team = $this->ticket->team;
-        $agent = new TriageAgent($team->categories);
-        $prompt = TriageAgent::promptFor($this->ticket, $previousErrors);
+        $question = new TriageCall($this->ticket, $team->categories, config()->string('triage.model'), $previousErrors);
 
-        $reservation = BudgetReservation::make(
-            $team, $agent->maxInputTokens($prompt) * $price['input'] + TriageAgent::MAX_OUTPUT_TOKENS * $price['output'],
-        );
+        $reservation = BudgetReservation::make($team, $question->maxCost);
         if ($reservation === null) {
             return NeedsHumanReason::BudgetExceeded;
         }
 
         // Stored before the call, so a call during which the worker dies leaves a trace too.
         $call = AiCall::create([
-            'team_id' => $team->id, 'ticket_id' => $this->ticket->id, 'model' => $model, 'outcome' => AiCallOutcome::Started,
+            'team_id' => $team->id, 'ticket_id' => $this->ticket->id, 'model' => $question->model, 'outcome' => AiCallOutcome::Started,
         ]);
 
         try {
-            $response = $agent->prompt($prompt, provider: 'anthropic', model: $model, timeout: config()->integer('triage.timeout'));
+            $answer = $question->send();
         } catch (Throwable $e) {
             $call->update(['outcome' => AiCallOutcome::Failed]);
-            if ($this->wasTurnedAway($e)) {
+            if (TriageCall::wasTurnedAway($e)) {
                 $reservation->settle(0);
             }
 
             throw $e;
         }
 
-        $cost = $response->usage->inputTokens * $price['input'] + $response->usage->outputTokens * $price['output'];
-        $reservation->settle($cost);
-
-        $result = match ($response->steps->last()?->finishReason) {
-            FinishReason::Stop => $this->check($response->toArray(), $team->categories),
-            FinishReason::ContentFilter => AiCallOutcome::Refused,
-            FinishReason::Length => AiCallOutcome::CutOff,
-            default => AiCallOutcome::Invalid,
-        };
-
+        $reservation->settle($answer->costNanoUsd);
         $call->update([
-            'outcome' => match (true) {
-                $result instanceof TriageResult => AiCallOutcome::Valid,
-                $result instanceof AiCallOutcome => $result,
-                default => AiCallOutcome::Invalid,
-            },
-            'input_tokens' => $response->usage->inputTokens,
-            'output_tokens' => $response->usage->outputTokens,
-            'cost_nano_usd' => $cost,
+            'outcome' => $answer->outcome,
+            'input_tokens' => $answer->inputTokens,
+            'output_tokens' => $answer->outputTokens,
+            'cost_nano_usd' => $answer->costNanoUsd,
         ]);
 
-        return $result instanceof AiCallOutcome ? ['It was not complete.'] : $result;
-    }
-
-    /** Whether trying again would only bring the same error. */
-    private function isPermanent(Throwable $e): bool
-    {
-        $status = $this->statusOf($e);
-
-        return $e instanceof NotConfigured
-            || ($status !== null && $status < 500 && ! in_array($status, [408, 409, 429], true));
-    }
-
-    /** Whether the service answered without starting to work, so nothing is billed. After a timeout that is not known. */
-    private function wasTurnedAway(Throwable $e): bool
-    {
-        $status = $this->statusOf($e);
-
-        return $status !== null && ($status < 500 || $status === 529);
-    }
-
-    private function statusOf(Throwable $e): ?int
-    {
-        $http = $e instanceof RequestException ? $e : $e->getPrevious();
-
-        return $http instanceof RequestException ? $http->response->status() : null;
-    }
-
-    /**
-     * @param  array<mixed>  $answer
-     * @param  list<string>  $categories
-     * @return TriageResult|list<string>
-     */
-    private function check(array $answer, array $categories): TriageResult|array
-    {
-        try {
-            return TriageResult::fromAnswer($answer, $categories);
-        } catch (ValidationException $e) {
-            return array_values(array_filter(Arr::flatten($e->errors()), is_string(...)));
-        }
+        return $answer->result;
     }
 
     private function store(TriageResult $result): void
