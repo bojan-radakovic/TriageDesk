@@ -1,0 +1,60 @@
+<?php
+
+use App\Models\Ticket;
+use App\Models\User;
+
+use function Pest\Laravel\get;
+use function Pest\Laravel\withToken;
+
+/** @param list<string> $abilities */
+function tokenOf(User $agent, array $abilities = ['api'], ?DateTimeInterface $expires = null): string
+{
+    return $agent->createToken('test', $abilities, $expires)->plainTextToken;
+}
+
+test('an agent can read a ticket of the team', function (): void {
+    $ticket = Ticket::factory()->create();
+    $agent = User::factory()->for($ticket->team)->create();
+
+    withToken(tokenOf($agent))->get("/api/tickets/{$ticket->id}")->assertOk()->assertExactJson(['data' => [
+        'id' => $ticket->id,
+        'status' => 'new',
+        'channel' => 'email',
+        'subject' => $ticket->subject,
+        'body' => $ticket->body,
+        'customer_email' => $ticket->customer_email,
+        'created_at' => $ticket->created_at->toJSON(),
+    ]]);
+});
+
+test('a ticket of another team answers like one that does not exist', function (): void {
+    $ticket = Ticket::factory()->create();
+    $token = tokenOf(User::factory()->create());
+
+    $foreign = withToken($token)->get("/api/tickets/{$ticket->id}")->assertNotFound();
+    $missing = withToken($token)->get('/api/tickets/'.($ticket->id + 1))->assertNotFound();
+
+    expect($foreign->getContent())->toBe($missing->getContent());
+});
+
+test('a token is needed, also to learn that a ticket does not exist', function (): void {
+    $ticket = Ticket::factory()->create();
+
+    get("/api/tickets/{$ticket->id}")->assertUnauthorized();
+    get('/api/tickets/999999')->assertUnauthorized();
+    withToken('1|wrong')->get("/api/tickets/{$ticket->id}")->assertUnauthorized();
+});
+
+test('an expired token is refused', function (): void {
+    $ticket = Ticket::factory()->create();
+    $agent = User::factory()->for($ticket->team)->create();
+
+    withToken(tokenOf($agent, expires: now()->subSecond()))->get("/api/tickets/{$ticket->id}")->assertUnauthorized();
+});
+
+test('a token for something else is refused', function (): void {
+    $ticket = Ticket::factory()->create();
+    $agent = User::factory()->for($ticket->team)->create();
+
+    withToken(tokenOf($agent, ['mcp']))->get("/api/tickets/{$ticket->id}")->assertForbidden();
+});

@@ -1,0 +1,77 @@
+name: triagedesk
+
+# Ports are published on 127.0.0.1 only: these services are for local use.
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: triagedesk
+      MYSQL_USER: triagedesk
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set it in .env, see .env.example}
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    ports:
+      - "127.0.0.1:${MYSQL_PORT:-3307}:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      # Over TCP, because the server that prepares an empty database listens only on its socket.
+      test: ["CMD", "mysqladmin", "ping", "--silent", "--host=127.0.0.1"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+    restart: unless-stopped
+
+  migrate:
+    build: &prod
+      context: .
+      target: prod
+    image: ${COMPOSE_PROJECT_NAME}-app
+    command: ["php", "artisan", "migrate", "--force"]
+    environment: &service
+      APP_KEY: ${APP_KEY:?set it in .env, see .env.example}
+      DB_CONNECTION: mysql
+      DB_HOST: mysql
+      DB_DATABASE: triagedesk
+      DB_USERNAME: triagedesk
+      DB_PASSWORD: ${MYSQL_PASSWORD}
+    healthcheck:
+      disable: true
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  api:
+    build: *prod
+    image: ${COMPOSE_PROJECT_NAME}-app
+    environment: *service
+    ports:
+      - "127.0.0.1:${API_PORT:-8086}:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--output", "/dev/null", "http://localhost:8080/up"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  # Only for scripts/check.sh.
+  test:
+    build:
+      context: .
+      target: dev
+    image: ${COMPOSE_PROJECT_NAME}-dev
+    command: ["vendor/bin/pest"]
+    environment:
+      <<: *service
+      APP_ENV: testing
+    healthcheck:
+      disable: true
+    depends_on:
+      mysql:
+        condition: service_healthy
+    profiles: [tools]
+
+volumes:
+  mysql-data:

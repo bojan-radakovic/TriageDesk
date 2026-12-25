@@ -1,0 +1,15 @@
+*
+!app
+!artisan
+!bootstrap
+bootstrap/cache/*.php
+!composer.json
+!composer.lock
+!config
+!database
+!phpstan.dist.neon
+!phpunit.dist.xml
+!pint.json
+!public
+!routes
+!tests
