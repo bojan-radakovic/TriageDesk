@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Queue;
 use function Pest\Laravel\assertDatabaseCount;
 use function Pest\Laravel\assertDatabaseHas;
 use function Pest\Laravel\freezeSecond;
+use function Pest\Laravel\travel;
 
 beforeEach(function (): void {
     Queue::fake();
@@ -30,10 +31,19 @@ test('only a new ticket is sent to the triage', function (): void {
     $team = Team::factory()->create();
 
     deliver($team);
+    travel(1)->hours(); // so that the lock of the first job is gone
     deliver($team);
     deliver($team, ['subject' => 'Something else']);
 
     Queue::assertPushedTimes(TriageTicket::class, 1);
+});
+
+test('a message is accepted when the queue does not work', function (): void {
+    Queue::shouldReceive('connection')->andThrow(new RuntimeException('No Redis'));
+
+    deliver(Team::factory()->create())->assertStatus(202);
+
+    assertDatabaseHas('tickets', ['status' => 'new']);
 });
 
 test('the signature is the one of the Standard Webhooks specification', function (): void {

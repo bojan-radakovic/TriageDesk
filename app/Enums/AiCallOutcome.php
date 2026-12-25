@@ -4,6 +4,8 @@ namespace App\Enums;
 
 enum AiCallOutcome: string
 {
+    /** Stays when the worker died during the call. */
+    case Started = 'started';
     case Valid = 'valid';
     case Invalid = 'invalid';
     case Refused = 'refused';

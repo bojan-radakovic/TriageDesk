@@ -15,8 +15,9 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property string $webhook_secret
  * @property list<string> $categories
  * @property float $confidence_threshold
+ * @property int $daily_budget_nano_usd
  */
-#[Fillable(['name', 'webhook_secret', 'categories', 'confidence_threshold'])]
+#[Fillable(['name', 'webhook_secret', 'categories', 'confidence_threshold', 'daily_budget_nano_usd'])]
 #[Hidden(['webhook_secret'])]
 class Team extends Model
 {

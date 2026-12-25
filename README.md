@@ -19,7 +19,7 @@ sent to the AI, and every ticket goes to a human. With it, every new ticket is a
 Then start the system and create a team:
 
 ```bash
-docker compose up --build --detach --wait api worker
+docker compose up --build --detach --wait api worker scheduler
 docker compose exec api php artisan team:create Acme Ana ana@acme.example
 ```
 
@@ -34,7 +34,8 @@ curl -H "Authorization: Bearer <token>" http://localhost:8086/api/tickets/1
 Sending `message-1` again returns the same ticket. Sending it with another text returns `409`.
 
 The ports 8086, 3307 and 6380 are open only on this computer. `API_PORT`, `MYSQL_PORT` and
-`REDIS_PORT` change them.
+`REDIS_PORT` change them. With `HORIZON_DASHBOARD=true` in `.env` the queue can be watched on
+http://localhost:8086/horizon. That page has no login, so it is off by default.
 
 ## The webhook
 
@@ -63,7 +64,7 @@ The webhook only stores the ticket and puts a job in the queue. A worker does th
 - **The answer is checked.** The category must be one of the team's, and the priority, language,
   lengths and confidence must be valid. A bad answer is asked for once more, with the errors.
 - **A human gets the rest.** The ticket becomes `needs_human` with a reason: `invalid_answer`,
-  `low_confidence` or `ai_unavailable`.
+  `low_confidence`, `ai_unavailable`, `budget_exceeded` or `not_triaged`.
 - **An agent wins.** A result is stored only while the ticket is still `new`.
 - **Every call is counted.** `ai_calls` has the tokens and the cost in billionths of a dollar, also
   for bad answers, because they are billed.
@@ -72,8 +73,26 @@ The webhook only stores the ticket and puts a job in the queue. A worker does th
 only against fake answers. So how good the triage is, and whether the model resists injection, was
 not measured.
 
-Not there yet: an error of the AI service is not retried, there is no budget, and a worker that is
-killed leaves its ticket in `new`. That is the next phase.
+### When something breaks
+
+| What happens | What the system does |
+|---|---|
+| The AI service fails or does not answer | Tries at most 3 times, after about 10 and 60 seconds, then a human takes over |
+| The key is wrong or the credit is gone | A human takes over at once, because trying again cannot help |
+| A team gets more than 30 tickets in a minute | The others wait. Waiting is not counted as a failure |
+| A worker is killed | Another one gets the job after 3 minutes. The crash counts as a failure |
+| Redis is down | The webhook still accepts messages. A command that runs every minute queues them later |
+| A ticket is still `new` after an hour | A human takes over |
+
+### The budget
+
+A team can spend $1 a day (UTC). Before a call, its highest possible cost is reserved with a single
+`UPDATE` that also checks the limit, so parallel jobs cannot spend the same money. Afterwards the
+real cost replaces it. When it is not known whether a call is billed, for example after a timeout,
+the reservation stays until the day is over: a team may stop a little early, but never too late.
+
+A job can run twice, for example when a worker dies between the answer and storing it. Then the
+call is paid twice, and both are in the budget. The result is still stored only once.
 
 ## Tests
 
@@ -83,7 +102,8 @@ scripts/check.sh
 
 It runs the style check, static analysis, the search for known vulnerabilities, the tests on a
 real MySQL, and a check that starts the whole system on an empty database and sends the same
-message 20 times at once. A small fake server answers instead of the AI, so no check costs money.
+message 20 times at once. One more check breaks things on purpose: it kills a worker during a call,
+stops Redis, and starts more work than the limits allow. It takes about two minutes. A small fake server answers instead of the AI, so no check costs money.
 CI runs the same script.
 
 ## License

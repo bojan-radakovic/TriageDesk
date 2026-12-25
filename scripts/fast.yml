@@ -1,0 +1,15 @@
+# Short times for "scripts/check.sh reliability".
+x-fast: &fast
+  TRIAGE_TIMEOUT: 3
+  TRIAGE_BACKOFF: "1,1"
+  TRIAGE_PER_MINUTE: 10
+  TRIAGE_RECOVER_AFTER: 5
+  REDIS_QUEUE_RETRY_AFTER: 10
+
+services:
+  api:
+    environment: *fast
+  worker:
+    environment: *fast
+  scheduler:
+    environment: *fast

@@ -10,6 +10,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
+use Throwable;
 
 class InboundMessageController
 {
@@ -52,7 +53,12 @@ class InboundMessageController
         abort_if($ticket->content_hash !== $hash, 409, 'This webhook-id was already used for another message.');
 
         if ($ticket->wasRecentlyCreated) {
-            TriageTicket::dispatch($ticket);
+            try {
+                TriageTicket::dispatch($ticket);
+            } catch (Throwable $e) {
+                // The ticket is safe in the database, and triage:recover sends it to the queue later.
+                report($e);
+            }
         }
 
         return new JsonResponse(['id' => $ticket->id], 202);

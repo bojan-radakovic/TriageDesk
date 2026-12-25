@@ -8,18 +8,21 @@ use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\Type;
 use Illuminate\Support\Str;
 use Laravel\Ai\Attributes\MaxTokens;
-use Laravel\Ai\Attributes\Timeout;
 use Laravel\Ai\Contracts\Agent;
 use Laravel\Ai\Contracts\HasProviderOptions;
 use Laravel\Ai\Contracts\HasStructuredOutput;
 use Laravel\Ai\Enums\Lab;
 use Laravel\Ai\Promptable;
 
-#[MaxTokens(4096)]
-#[Timeout(30)]
+#[MaxTokens(self::MAX_OUTPUT_TOKENS)]
 class TriageAgent implements Agent, HasProviderOptions, HasStructuredOutput
 {
     use Promptable;
+
+    public const int MAX_OUTPUT_TOKENS = 4096;
+
+    /** For the schema and what the service adds to a request. */
+    private const int OVERHEAD_TOKENS = 4000;
 
     /** A longer text is cut, so that one message cannot cost much. */
     private const int MAX_CHARACTERS = 20_000;
@@ -68,6 +71,12 @@ class TriageAgent implements Agent, HasProviderOptions, HasStructuredOutput
     public function providerOptions(Lab|string $provider): array
     {
         return ['output_config' => ['effort' => config('triage.effort')]];
+    }
+
+    /** A token is at least one byte of text, so there cannot be more tokens than bytes. */
+    public function maxInputTokens(string $prompt): int
+    {
+        return strlen($prompt) + strlen($this->instructions()) + self::OVERHEAD_TOKENS;
     }
 
     /** @param list<string> $errors What was wrong with the previous answer */
