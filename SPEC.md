@@ -92,13 +92,13 @@ Only the server sets `new` and `triaged`. An agent can move a ticket between `op
 - A triage has 30 minutes. Waiting for the rate limit uses time, but not the 3 failures. A
   crashed worker counts as a failure.
 - A ticket is never lost and never left in `new`. A command that runs every minute dispatches
-  tickets again that are still `new`, and after one hour moves them to `needs_human`.
+  tickets again that are still `new` after 2 minutes, and after one hour moves them to `needs_human`.
 - `ShouldBeUnique` per ticket with an expiry. The real guarantee is in the database: a result,
   or the move to `needs_human`, is stored only while the ticket is `new`. So a change by an
   agent always wins.
 - One HTTP request ends before the job times out, the job before Horizon stops it, and that
   before Redis hands the job to another worker.
-- Rate limited per team with a Redis limiter.
+- Rate limited per team with a Redis limiter, 30 triages a minute by default.
 - Tokens and cost are stored per call, also for invalid answers, because they are billed.
 - Each team has a daily AI budget (default $1, days in UTC). Before a call its highest possible
   cost is reserved in one atomic step, and afterwards replaced by the real cost. After a

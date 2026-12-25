@@ -59,6 +59,8 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       ANTHROPIC_URL: ${ANTHROPIC_URL:-https://api.anthropic.com/v1}
       TRIAGE_MODEL: ${TRIAGE_MODEL:-claude-haiku-5-5}
+      TRIAGE_PER_MINUTE: ${TRIAGE_PER_MINUTE:-30}
+      HORIZON_DASHBOARD: ${HORIZON_DASHBOARD:-false}
     healthcheck:
       disable: true
     depends_on:
@@ -86,7 +88,30 @@ services:
   worker:
     build: *prod
     image: ${COMPOSE_PROJECT_NAME}-app
-    command: ["php", "artisan", "queue:work", "--max-time=3600"]
+    command: ["php", "artisan", "horizon"]
+    environment: *service
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "php", "artisan", "horizon:status"]
+      interval: 10s
+      timeout: 10s
+      retries: 6
+      start_period: 30s
+      start_interval: 1s
+    # Time to finish the jobs it is working on.
+    stop_grace_period: 170s
+    restart: unless-stopped
+
+  # Runs triage:recover every minute.
+  scheduler:
+    build: *prod
+    image: ${COMPOSE_PROJECT_NAME}-app
+    command: ["php", "artisan", "schedule:work"]
+    init: true
     environment: *service
     depends_on:
       migrate:
@@ -95,8 +120,6 @@ services:
         condition: service_healthy
     healthcheck:
       disable: true
-    # Time to finish the job it is working on.
-    stop_grace_period: 160s
     restart: unless-stopped
 
   # Only for scripts/check.sh.
@@ -114,6 +137,8 @@ services:
     depends_on:
       mysql:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     profiles: [tools]
 
   # Only for scripts/check.sh: answers instead of the real API.
@@ -123,6 +148,8 @@ services:
       target: dev
     image: ${COMPOSE_PROJECT_NAME}-dev
     command: ["php", "-S", "0.0.0.0:8080", "tests/fake-anthropic.php"]
+    environment:
+      PHP_CLI_SERVER_WORKERS: 10 # answers more than one request at a time
     init: true
     healthcheck:
       disable: true

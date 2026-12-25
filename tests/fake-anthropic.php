@@ -12,6 +12,15 @@ if ($_SERVER['REQUEST_URI'] !== '/v1/messages' || ($_SERVER['HTTP_X_API_KEY'] ??
     exit;
 }
 
+// The text of a ticket can ask for a slow or an expensive answer, or for an error.
+preg_match('/sleep=(\d+)/', $request, $sleep);
+sleep((int) ($sleep[1] ?? 0));
+if (str_contains($request, 'status=500')) {
+    http_response_code(500);
+    echo '{"type":"error","error":{"type":"api_error","message":"internal"}}';
+    exit;
+}
+
 echo json_encode([
     'id' => 'msg_1',
     'type' => 'message',
@@ -26,5 +35,5 @@ echo json_encode([
         'confidence' => 0.9,
     ])]],
     'stop_reason' => 'end_turn',
-    'usage' => ['input_tokens' => 1000, 'output_tokens' => 200],
+    'usage' => ['input_tokens' => 1000, 'output_tokens' => str_contains($request, 'costly') ? 4096 : 200],
 ]);

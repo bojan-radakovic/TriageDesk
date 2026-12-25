@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # Runs the checks of the project. Needs only Docker: no PHP and no Composer.
 #   scripts/check.sh          all of them at the same time
-#   scripts/check.sh <name>   one of them: style, static, vulnerable, test or compose
+#   scripts/check.sh <name>   one of them: style, static, vulnerable, test, compose or reliability
 # CI runs the same checks, each on its own machine.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-checks="style static vulnerable test compose"
+checks="style static vulnerable test compose reliability"
 
 # Runs a script in the image with the tools. It works on a copy, so nothing reaches the repository.
 in_image() {
-  local image
-  image=$(docker build --quiet --target dev .)
+  local image id
+  id=$(mktemp) # not --quiet, which hides why a build fails
+  docker build --progress plain --target dev --iidfile "$id" .
+  image=$(cat "$id")
   docker run --rm --init "$image" sh -euc "$1"
 }
 
@@ -37,11 +39,14 @@ test() (
   docker compose --profile tools run --rm --quiet-pull test
 )
 
+fail() { echo "$1"; docker compose --profile tools logs --tail 40 api worker scheduler fake-ai; exit 1; }
+
+sql() { docker compose exec -T mysql mysql --user=triagedesk --password=check --batch --skip-column-names triagedesk -e "$1" 2>/dev/null; }
+
 # Starts the whole system on an empty database.
 compose() (
   own_project compose
-  fail() { echo "$1"; docker compose --profile tools logs --tail 30 api worker fake-ai; exit 1; }
-  docker compose --profile tools up --build --detach --wait --quiet-pull api worker fake-ai || { docker compose logs; exit 1; }
+  docker compose --profile tools up --build --detach --wait --quiet-pull api worker scheduler fake-ai || { docker compose logs; exit 1; }
   API_URL="http://$(docker compose port api 8080)"
   export API_URL
 
@@ -56,7 +61,6 @@ compose() (
   for i in {1..20}; do scripts/send.sh "$team" "$secret" m1 >"$answers/$i" & pids+=($!); done
   for pid in "${pids[@]}"; do wait "$pid" || fail "a request got no answer"; done
   [ "$(sort -u "$answers"/*)" = '{"id":1} 202' ] || { sort "$answers"/* | uniq -c; fail "want the same answer 20 times"; }
-  sql() { docker compose exec -T mysql mysql --user=triagedesk --password=check --batch --skip-column-names triagedesk -e "$1" 2>/dev/null; }
   [ "$(sql 'SELECT COUNT(*) FROM tickets')" = 1 ] || fail "want one ticket"
 
   echo "== the worker triages it, with one call to the AI"
@@ -92,12 +96,8 @@ compose() (
   echo "== the secret is not readable in the database"
   [[ "$(sql 'SELECT webhook_secret FROM teams')" != *whsec_* ]] || fail "it is"
 
-  echo "== without the AI a ticket goes to a human"
-  docker compose --profile tools stop fake-ai
-  scripts/send.sh "$team" "$secret" m4 >/dev/null
-  triaged m4
-  [ "$(sql "SELECT status, needs_human_reason FROM tickets WHERE external_message_id = 'm4'")" = $'needs_human\tai_unavailable' ] ||
-    fail "it did not"
+  echo "== the dashboard of the queue is closed"
+  [ "$(curl --silent --output /dev/null --write-out '%{http_code}' "$API_URL/horizon")" = 403 ] || fail "it is open"
 
   echo "== health follows the database and the queue"
   health() { curl --silent --output /dev/null --write-out '%{http_code}' --max-time 20 "$API_URL/up" || true; }
@@ -112,7 +112,7 @@ compose() (
   [ "$(health)" = 200 ] || fail "not healthy again"
 
   echo "== the service must not run as root"
-  for service in api worker; do
+  for service in api worker scheduler; do
     [ "$(docker compose exec -T "$service" id -u)" != 0 ] || fail "$service does"
   done
 
@@ -126,6 +126,90 @@ compose() (
     code=$(docker inspect --format '{{.State.ExitCode}}' "$(docker compose ps --all --quiet "$service")")
     [ "$code" = 0 ] || fail "$service exited with $code"
   done
+)
+
+# What happens when something breaks, or when there is too much work. Uses short times, see scripts/fast.yml.
+reliability() (
+  own_project reliability
+  export COMPOSE_FILE=docker-compose.yml:scripts/fast.yml
+  docker compose --profile tools up --build --detach --wait --quiet-pull api worker scheduler fake-ai || { docker compose logs; exit 1; }
+  API_URL="http://$(docker compose port api 8080)"
+  export API_URL
+
+  # Every case has a team of its own, because the limits are per team. Sets $team and $secret.
+  new_team() {
+    local created
+    created=$(docker compose exec -T api php artisan team:create "$1" Ana "$1@example.com")
+    team=$(echo "$created" | sed -n 's/^Team: //p') secret=$(echo "$created" | sed -n 's/^Webhook secret: //p')
+  }
+  send() { # <number of tickets> <subject>
+    local i
+    for ((i = 1; i <= $1; i++)); do
+      [[ "$(scripts/send.sh "$team" "$secret" "m$i" "$2")" == *' 202' ]] || fail "$2: the message was not accepted"
+    done
+  }
+  until_sql() { # <seconds> <wanted> <query> <what it means>
+    local got i
+    for ((i = 0; i < $1 * 2; i++)); do
+      got=$(sql "$3") && [ "$got" = "$2" ] && return
+      sleep 0.5
+    done
+    fail "$4: want $2, got $got"
+  }
+
+  echo "== a worker that is killed during a call leaves no ticket behind"
+  new_team killed
+  send 1 'sleep=2'
+  until_sql 10 started "SELECT outcome FROM ai_calls WHERE team_id = $team" "the call has started"
+  docker compose kill worker
+  docker compose up --detach worker
+  until_sql 40 triaged "SELECT status FROM tickets WHERE team_id = $team" "the ticket after the crash"
+  until_sql 1 'started,valid' "SELECT GROUP_CONCAT(outcome ORDER BY id) FROM ai_calls WHERE team_id = $team" "its calls"
+
+  echo "== a message is accepted while Redis is down"
+  new_team no-redis
+  docker compose stop redis
+  send 1 'no redis'
+  until_sql 1 new "SELECT status FROM tickets WHERE team_id = $team" "the ticket without a queue"
+  docker compose up --detach --wait redis worker
+  without_redis=$team # triage:recover runs once a minute, so the result is checked at the end
+
+  echo "== three timeouts, and an error that goes on"
+  new_team timeout
+  send 1 'sleep=5'
+  timeout=$team
+  new_team error
+  send 1 'status=500'
+  error=$team
+
+  echo "== more tickets than a team may triage in a minute"
+  new_team busy
+  send 13 'busy'
+  busy=$team
+
+  echo "== parallel calls, and money for two or three"
+  new_team poor
+  sql "UPDATE teams SET daily_budget_nano_usd = 7000000 WHERE id = $team"
+  send 9 'costly sleep=1'
+  poor=$team
+
+  until_sql 60 0 "SELECT COUNT(*) FROM tickets WHERE team_id = $poor AND status = 'new'" "poor: tickets that are still new"
+  echo "$(sql "SELECT COUNT(*), SUM(cost_nano_usd) FROM ai_calls WHERE team_id = $poor") calls and their cost"
+  # The third call fits only if it starts after the first two have ended.
+  until_sql 1 1 "SELECT COUNT(*) IN (2, 3) FROM ai_calls WHERE team_id = $poor AND outcome = 'valid'" "poor: two or three calls"
+  until_sql 1 9 "SELECT SUM(status = 'triaged') + SUM(needs_human_reason = 'budget_exceeded') FROM tickets WHERE team_id = $poor" "poor: tickets with an answer or without money"
+  until_sql 1 1 "SELECT used_nano_usd = (SELECT SUM(cost_nano_usd) FROM ai_calls WHERE team_id = $poor) AND used_nano_usd <= 7000000 FROM ai_budgets WHERE team_id = $poor" "poor: the budget is right"
+
+  for team in $timeout $error; do
+    until_sql 60 $'needs_human\tai_unavailable' "SELECT status, needs_human_reason FROM tickets WHERE team_id = $team" "the ticket after three failures"
+    until_sql 1 'failed,failed,failed' "SELECT GROUP_CONCAT(outcome) FROM ai_calls WHERE team_id = $team" "its calls"
+  done
+
+  until_sql 100 13 "SELECT COUNT(*) FROM tickets WHERE team_id = $busy AND status = 'triaged'" "busy: triaged tickets"
+  until_sql 1 13 "SELECT COUNT(*) FROM ai_calls WHERE team_id = $busy" "busy: calls"
+  until_sql 1 10 "SELECT COUNT(*) FROM ai_calls WHERE team_id = $busy AND created_at < (SELECT MIN(created_at) + INTERVAL 50 SECOND FROM tickets WHERE team_id = $busy)" "busy: calls in the first minute"
+
+  until_sql 80 triaged "SELECT status FROM tickets WHERE team_id = $without_redis" "the ticket that came while Redis was down"
 )
 
 case " $checks " in
