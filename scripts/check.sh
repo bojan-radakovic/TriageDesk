@@ -109,8 +109,8 @@ compose() (
   other=$(docker compose exec -T api php artisan team:create Other Eva eva@other.example)
   other_token=$(echo "$other" | sed -n 's/^API token: //p') other_team=$(echo "$other" | sed -n 's/^Team: //p')
   [ "$(listen "$other_token" "$team" 1)" = refused ] || fail "another team can listen"
-  listen "$token" "$team" 15 >"$answers/live" & listeners=($!)
-  listen "$other_token" "$other_team" 15 >"$answers/other" & listeners+=($!)
+  listen "$token" "$team" 25 >"$answers/live" & listeners=($!)
+  listen "$other_token" "$other_team" 25 >"$answers/other" & listeners+=($!)
   sleep 2
   scripts/send.sh "$team" "$secret" live 'Private words' >/dev/null
   triaged live

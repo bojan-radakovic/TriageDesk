@@ -112,11 +112,13 @@ Every request needs the API token. A ticket of another team answers `404`, like 
   customer: `docker compose logs worker` shows it. If a worker dies between sending the mail and
   noting that it was sent, the mail goes out twice.
 - **The first reply has a deadline:** 1 hour for P1, 4 for P2, a day for P3 and 3 days for P4, counted
-  from the arrival. Without a priority it is 4 hours. A command marks late tickets every minute.
+  from the arrival. Without a priority it is 4 hours. A command marks late tickets every minute. A reply
+  that is late, but comes before the next run of the command, is not marked.
 - **Live events** are `TicketCreated`, `TicketTriaged`, `TicketAssigned` and `SlaBreached` on the
   private channel `teams.{id}`, for any Pusher client on port 8087 with the key `triagedesk`. They have
-  no text of the customer. An event can get lost, for example when Redis is down, so a client should
-  read the list again after it connects.
+  no text of the customer. An event can get lost, for example when Redis is down, and two
+  events can arrive in the wrong order. So a client should take an event as a hint to read the ticket
+  again, and read the list again after it connects.
 - **The search never decides who sees what.** Meilisearch returns only numbers, and the tickets are
   read from the database with the check of the team. It considers the 200 best matches, and it is
   a moment behind the database. When it is down, a search returns `503` and everything else works.
