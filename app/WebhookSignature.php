@@ -28,7 +28,8 @@ final class WebhookSignature
      */
     public static function isValid(#[SensitiveParameter] string $secret, string $id, string $timestamp, string $body, string $signatures): bool
     {
-        if (! ctype_digit($timestamp) || abs(now()->getTimestamp() - (int) $timestamp) > self::TOLERANCE_SECONDS) {
+        // A timestamp that is not a number counts as 0, which is too old.
+        if (abs(now()->getTimestamp() - (int) $timestamp) > self::TOLERANCE_SECONDS) {
             return false;
         }
 

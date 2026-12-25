@@ -48,6 +48,14 @@ test('the same message twice is one ticket and gets the same answer', function (
     assertDatabaseCount('tickets', 1);
 });
 
+test('the same content written differently is the same message', function (): void {
+    $team = Team::factory()->create();
+    deliver($team, ['subject' => 'Žao mi je']);
+
+    $body = json_encode(array_reverse([...message(), 'subject' => 'Žao mi je', 'channel' => 'email']), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
+    deliver($team, $body)->assertStatus(202);
+});
+
 test('the answer stays the same after the ticket has changed', function (): void {
     $team = Team::factory()->create();
     $first = deliver($team);
@@ -103,6 +111,12 @@ test('a team that does not exist answers like a wrong signature', function (stri
 
     deliver($team, to: $to)->assertStatus(401)->assertExactJson((array) $wrong->json());
 })->with(['999999', 'acme', '-1']);
+
+test('a team number with something after it is not a team', function (): void {
+    $team = Team::factory()->create();
+
+    deliver($team, to: "{$team->id}abc")->assertStatus(401);
+});
 
 test('a changed or missing header is refused', function (string $header, ?string $value): void {
     deliver(Team::factory()->create(), headers: [$header => $value])->assertStatus(401);
@@ -167,14 +181,26 @@ test('the longest content fits', function (): void {
     assertDatabaseHas('tickets', $content);
 });
 
-test('an id that is too long is refused', function (): void {
-    deliver(Team::factory()->create(), id: str_repeat('a', 256))->assertStatus(422)->assertJsonValidationErrors('webhook-id');
+test('an id that is too long or not ASCII is refused', function (string $id): void {
+    deliver(Team::factory()->create(), id: $id)->assertStatus(422)->assertJsonValidationErrors('webhook-id');
+})->with([
+    'too long' => [str_repeat('a', 256)],
+    'not ASCII' => ['poruka-ž'],
+    'not even UTF-8' => ["\xff"],
+]);
+
+test('a body can have 256 KB', function (): void {
+    $body = json_encode(message(), JSON_THROW_ON_ERROR);
+
+    deliver(Team::factory()->create(), str_pad($body, 256 * 1024))->assertStatus(202);
 });
 
-test('a body over 256 KB is refused, but only after its signature was checked', function (): void {
+test('a body over 256 KB is refused, but only after its signature was checked', function (string $large): void {
     $team = Team::factory()->create();
-    $large = str_repeat(' ', 256 * 1024 + 1);
 
     deliver($team, $large)->assertStatus(413);
     deliver($team, $large, headers: ['webhook-signature' => 'v1,wrong'])->assertStatus(401);
-});
+})->with([
+    'one byte more' => fn (): string => str_repeat(' ', 256 * 1024 + 1),
+    'fewer characters than bytes' => fn (): string => str_repeat('ž', 128 * 1024 + 1),
+]);
