@@ -53,7 +53,8 @@ Fields: `subject`, `body`, `customer_email`, `channel` (`email` | `api`), `statu
 `external_message_id`.
 
 Categories are a fixed list per team (for example `billing`, `bug`, `account`,
-`feature_request`, `other`). Names that differ only in case are not allowed.
+`feature_request`, `other`). No command or endpoint changes them yet. When one is added, it must
+refuse names that differ only in case.
 
 Replies, internal notes, AI usage per call and the MCP audit log have tables of their own.
 

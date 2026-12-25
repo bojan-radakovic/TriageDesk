@@ -237,7 +237,9 @@ docker compose exec worker php artisan triage:eval
 docker compose exec worker php artisan triage:eval --model=claude-sonnet-5-6
 ```
 
-It first shows the highest expected cost and asks. 30 tickets give only a rough picture.
+It needs a real key and no `ANTHROPIC_URL` in `.env`. After a change there, start the services again with the
+command above. With the fake server its numbers mean nothing. It first shows the highest expected cost and
+asks. 30 tickets give only a rough picture.
 
 Claude Code connects to the MCP server, but no AI client has used its tools yet.
 
