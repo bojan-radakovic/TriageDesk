@@ -1,0 +1,13 @@
+/vendor/
+/bootstrap/cache/*.php
+/storage/logs/*.log
+/storage/framework/
+.phpunit.cache/
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+
+# Secrets
+.env
