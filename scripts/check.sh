@@ -10,8 +10,10 @@ checks="style static vulnerable test compose reliability"
 
 # Runs a script in the image with the tools. It works on a copy, so nothing reaches the repository.
 in_image() {
-  local image
-  image=$(docker build --quiet --target dev .)
+  local image id
+  id=$(mktemp) # not --quiet, which hides why a build fails
+  docker build --progress plain --target dev --iidfile "$id" .
+  image=$(cat "$id")
   docker run --rm --init "$image" sh -euc "$1"
 }
 
