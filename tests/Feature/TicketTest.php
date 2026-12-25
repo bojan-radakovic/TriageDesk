@@ -13,6 +13,7 @@ test('an agent can read a ticket of the team', function (): void {
     ]);
     $agent = User::factory()->for($ticket->team)->create();
     $reply = $ticket->replies()->create(['user_id' => $agent->id, 'idempotency_key' => 'r1', 'body' => 'Hello Ana']);
+    $note = $ticket->notes()->create(['user_id' => $agent->id, 'source' => 'mcp', 'body' => 'Call back']);
 
     withToken(tokenOf($agent))->get("/api/tickets/{$ticket->id}")->assertOk()->assertExactJson(['data' => [
         'id' => $ticket->id,
@@ -33,6 +34,7 @@ test('an agent can read a ticket of the team', function (): void {
         'sla_breached_at' => null,
         'first_replied_at' => null,
         'created_at' => $ticket->created_at->toJSON(),
+        'notes' => [['id' => $note->id, 'user_id' => $agent->id, 'source' => 'mcp', 'body' => 'Call back', 'created_at' => $note->created_at->toJSON()]],
         'replies' => [['id' => $reply->id, 'user_id' => $agent->id, 'body' => 'Hello Ana', 'created_at' => $reply->created_at->toJSON()]],
     ]]);
 });

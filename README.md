@@ -4,7 +4,7 @@ A helpdesk backend in Laravel where incoming support messages are triaged by AI.
 phases, described in [SPEC.md](SPEC.md). So far a signed webhook turns messages into tickets, and
 the AI gives each one a category, a priority, a summary and a suggested reply. When its answer
 cannot be used, the ticket goes to a human. Agents list, search, assign and answer the tickets of
-their own team, and get live events.
+their own team, and get live events. An agent's own AI client can help with the tickets over MCP.
 
 ## Run it
 
@@ -102,7 +102,7 @@ Every request needs the API token. A ticket of another team answers `404`, like 
 | Request | What it does |
 |---|---|
 | `GET /api/tickets` | The tickets of the team. Filters: `status`, `priority`, `category`, `assigned_to`, `search`, `per_page` |
-| `GET /api/tickets/{id}` | One ticket with its replies |
+| `GET /api/tickets/{id}` | One ticket with its replies and internal notes |
 | `PATCH /api/tickets/{id}` | Changes `status` (`open`, `waiting`, `resolved`), `priority` or `assigned_to` |
 | `POST /api/tickets/{id}/reply` | Sends `body`, or the suggested reply when there is no `body` |
 | `GET /api/usage` | Calls, tokens and cost of the AI per day, for 30 days |
@@ -129,6 +129,41 @@ If the index is lost or tickets are missing in it, this fills it again:
 ```bash
 docker compose exec api php artisan scout:import "App\\Models\\Ticket"
 ```
+
+## AI clients (MCP)
+
+[MCP](https://modelcontextprotocol.io) lets an AI client, such as Claude Code, use the tools of another
+program. The server is at `POST /mcp` and needs a token of its own:
+
+```bash
+docker compose exec api php artisan team:mcp-token ana@acme.example --write
+claude mcp add --transport http triagedesk http://localhost:8086/mcp --header "Authorization: Bearer <MCP token>"
+```
+
+| Tool | What it does | Ability |
+|---|---|---|
+| `search_tickets` | Finds up to 20 tickets by words, status and priority | `mcp:read` |
+| `get_ticket` | Returns one ticket with its replies and notes | `mcp:read` |
+| `set_priority` | Changes the priority and the deadline. The reason becomes an internal note | `mcp:write` |
+| `add_internal_note` | Adds a note that only agents can read | `mcp:write` |
+
+- **No tool of this server can contact a customer**, and only a token created with `--write` can
+  change anything.
+- **The other tools of the client are a risk.** The text of a ticket may try to give orders to the AI
+  client. It is marked as untrusted, but that is no guarantee. If the client can also browse the web, run
+  commands or send mail, such a text could make it leak tickets, even with a token that only reads. Use a
+  client without such tools, or approve every call.
+- **Personal data is hidden** like in the triage, with the same gaps, and the customer's address is
+  left out. The search works on the original text, so a client can test whether a known address is
+  mentioned in the tickets of its team.
+- **Every call of a tool is logged** in `mcp_calls`, also a refused one: who, with which token, which tool and
+  ticket, and how it ended. The texts are not logged. The change and its entry are stored together
+  or not at all. A request without a valid token, over the limit of 60 a minute, or that is not
+  valid MCP never reaches a tool and is not logged.
+- A token works for 90 days, only here. A token of the API does not work here.
+
+Claude Code connects to it with the command above. The tools themselves were tested only with plain HTTP
+requests, so how well an AI client uses them was not checked.
 
 ## Tests
 

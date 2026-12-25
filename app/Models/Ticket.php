@@ -69,6 +69,12 @@ class Ticket extends Model
         return $this->hasMany(Reply::class);
     }
 
+    /** @return HasMany<InternalNote, $this> */
+    public function notes(): HasMany
+    {
+        return $this->hasMany(InternalNote::class);
+    }
+
     /**
      * Stores how the triage ended, but only while the ticket is new: what an agent did in the meantime stays.
      *

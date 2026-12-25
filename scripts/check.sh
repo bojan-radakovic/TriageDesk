@@ -139,6 +139,24 @@ compose() (
   sleep 4 # the worker looks for work every 3 seconds, so a second mail would come now
   [ "$(docker compose logs --no-log-prefix worker | grep -c 'Subject: Re: Invoice is wrong')" = 1 ] || fail "want one mail"
 
+  echo "== an AI client can use the tools, but only of the own team"
+  mcp_token() { docker compose exec -T api php artisan team:mcp-token "$@" | sed -n 's/^MCP token: //p'; }
+  tool() { # <token> <tool> <arguments>
+    curl --silent --max-time 10 -H "Authorization: Bearer $1" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+      --data "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$2\",\"arguments\":$3}}" "$API_URL/mcp"
+  }
+  writer=$(mcp_token ana@acme.example --write) stranger=$(mcp_token eva@other.example --write)
+  [[ "$(tool "$writer" search_tickets '{"query":"charged"}')" == *'\"id\":'$first,* ]] || fail "it does not find the ticket"
+  [[ "$(tool "$writer" add_internal_note "{\"id\":$first,\"note\":\"Ask the bank\"}")" == *'"isError":false'* ]] || fail "it cannot add a note"
+  [[ "$(agent "$token" GET "tickets/$first")" == *'"source":"mcp","body":"Ask the bank"'* ]] || fail "the agent does not see the note"
+  [[ "$(tool "$stranger" get_ticket "{\"id\":$first}")" == *'There is no such ticket.'* ]] || fail "another team sees the ticket"
+  [ "$(sql "SELECT GROUP_CONCAT(tool, ' ', outcome ORDER BY id) FROM mcp_calls")" = 'search_tickets done,add_internal_note done,get_ticket refused' ] || fail "the audit log is wrong"
+  pids=()
+  for i in {1..10}; do tool "$writer" set_priority "{\"id\":$first,\"priority\":\"P1\",\"reason\":\"Urgent\"}" >/dev/null & pids+=($!); done
+  wait "${pids[@]}"
+  [ "$(sql "SELECT COUNT(*) FROM internal_notes WHERE body = 'Priority changed from P2 to P1: Urgent'")" = 1 ] || fail "want one note for the same change 10 times at once"
+  [ "$(sql "SELECT COUNT(*) FROM mcp_calls WHERE tool = 'set_priority' AND outcome = 'done'")" = 10 ] || fail "want 10 entries in the audit log"
+
   echo "== without live events and search the rest still works"
   docker compose stop reverb meilisearch
   scripts/send.sh "$team" "$secret" m5 >/dev/null
@@ -146,6 +164,8 @@ compose() (
   [ "$(sql "SELECT status FROM tickets WHERE external_message_id = 'm5'")" = triaged ] || fail "it does not"
   [ "$(agent "$token" POST "tickets/$first/reply" -H 'Idempotency-Key: r2' --data '{}' --output /dev/null --write-out '%{http_code}')" = 201 ] || fail "no reply"
   [ "$(agent "$token" GET 'tickets?search=charged' --output /dev/null --write-out '%{http_code}')" = 503 ] || fail "want 503 for the search"
+  [[ "$(tool "$writer" search_tickets '{"query":"charged"}')" == *'The search does not work'* ]] || fail "no clear error for the AI client"
+  [[ "$(tool "$writer" get_ticket "{\"id\":$first}")" == *'"isError":false'* ]] || fail "the other tools do not work without the search"
   docker compose up --detach --wait reverb meilisearch
 
   echo "== the dashboard of the queue is closed"
