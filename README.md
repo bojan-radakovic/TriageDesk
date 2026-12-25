@@ -68,6 +68,10 @@ The webhook only stores the ticket and puts a job in the queue. A worker does th
 - **Every call is counted.** `ai_calls` has the tokens and the cost in billionths of a dollar, also
   for bad answers, because they are billed.
 
+**The real API was never called.** The request follows the documentation of Anthropic, but it was tested
+only against fake answers. So how good the triage is, and whether the model resists injection, was
+not measured.
+
 Not there yet: an error of the AI service is not retried, there is no budget, and a worker that is
 killed leaves its ticket in `new`. That is the next phase.
 
