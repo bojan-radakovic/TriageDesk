@@ -147,19 +147,23 @@ claude mcp add --transport http triagedesk http://localhost:8086/mcp --header "A
 | `set_priority` | Changes the priority and the deadline. The reason becomes an internal note | `mcp:write` |
 | `add_internal_note` | Adds a note that only agents can read | `mcp:write` |
 
-- **No tool can contact a customer.** The text of a ticket may try to give orders to the AI client. It
-  is marked as untrusted, but that is no guarantee. So the worst result is a wrong priority or
-  note, and only with a token that was created with `--write`.
+- **No tool of this server can contact a customer**, and only a token created with `--write` can
+  change anything.
+- **The other tools of the client are a risk.** The text of a ticket may try to give orders to the AI
+  client. It is marked as untrusted, but that is no guarantee. If the client can also browse the web, run
+  commands or send mail, such a text could make it leak tickets, even with a token that only reads. Use a
+  client without such tools, or approve every call.
 - **Personal data is hidden** like in the triage, with the same gaps, and the customer's address is
   left out. The search works on the original text, so a client can test whether a known address is
   mentioned in the tickets of its team.
 - **Every call of a tool is logged** in `mcp_calls`, also a refused one: who, with which token, which tool and
   ticket, and how it ended. The texts are not logged. The change and its entry are stored together
-  or not at all. A request without a valid token, or over the limit of 60 a minute, never reaches a
-  tool and is not logged.
+  or not at all. A request without a valid token, over the limit of 60 a minute, or that is not
+  valid MCP never reaches a tool and is not logged.
 - A token works for 90 days, only here. A token of the API does not work here.
 
-This was tested with plain HTTP requests, not yet with a real AI client.
+Claude Code connects to it with the command above. The tools themselves were tested only with plain HTTP
+requests, so how well an AI client uses them was not checked.
 
 ## Tests
 

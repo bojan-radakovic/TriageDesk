@@ -165,6 +165,7 @@ compose() (
   [ "$(agent "$token" POST "tickets/$first/reply" -H 'Idempotency-Key: r2' --data '{}' --output /dev/null --write-out '%{http_code}')" = 201 ] || fail "no reply"
   [ "$(agent "$token" GET 'tickets?search=charged' --output /dev/null --write-out '%{http_code}')" = 503 ] || fail "want 503 for the search"
   [[ "$(tool "$writer" search_tickets '{"query":"charged"}')" == *'The search does not work'* ]] || fail "no clear error for the AI client"
+  [[ "$(tool "$writer" get_ticket "{\"id\":$first}")" == *'"isError":false'* ]] || fail "the other tools do not work without the search"
   docker compose up --detach --wait reverb meilisearch
 
   echo "== the dashboard of the queue is closed"
