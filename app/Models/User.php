@@ -17,6 +17,7 @@ use Laravel\Sanctum\PersonalAccessToken;
  * @property int $team_id
  * @property string $name
  * @property string $email
+ * @property-read Team $team
  */
 #[Fillable(['name', 'email'])]
 class User extends Authenticatable

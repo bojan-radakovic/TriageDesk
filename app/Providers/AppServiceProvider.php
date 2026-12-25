@@ -3,6 +3,7 @@
 namespace App\Providers;
 
 use App\Jobs\TriageTicket;
+use GuzzleHttp\Client as HttpClient;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Foundation\Events\DiagnosingHealth;
@@ -12,9 +13,20 @@ use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 use Laravel\Horizon\Horizon;
+use Meilisearch\Client as MeilisearchClient;
 
 class AppServiceProvider extends ServiceProvider
 {
+    public function register(): void
+    {
+        // The client of Scout, but with a time limit: the default one waits for ever.
+        $this->app->singleton(MeilisearchClient::class, fn (): MeilisearchClient => new MeilisearchClient(
+            config()->string('scout.meilisearch.host'),
+            config()->string('scout.meilisearch.key'),
+            new HttpClient(['timeout' => 3]),
+        ));
+    }
+
     public function boot(): void
     {
         Model::shouldBeStrict();

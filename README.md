@@ -3,7 +3,8 @@
 A helpdesk backend in Laravel where incoming support messages are triaged by AI. It is built in
 phases, described in [SPEC.md](SPEC.md). So far a signed webhook turns messages into tickets, and
 the AI gives each one a category, a priority, a summary and a suggested reply. When its answer
-cannot be used, the ticket goes to a human. Agents can read the tickets of their own team.
+cannot be used, the ticket goes to a human. Agents list, search, assign and answer the tickets of
+their own team, and get live events.
 
 ## Run it
 
@@ -13,13 +14,13 @@ This needs only Docker.
 cp .env.example .env
 ```
 
-Set `APP_KEY` in `.env` (the file says how). `ANTHROPIC_API_KEY` is optional: without it nothing is
+Set `APP_KEY`, `MEILI_MASTER_KEY` and `REVERB_APP_SECRET` in `.env` (the file says how). `ANTHROPIC_API_KEY` is optional: without it nothing is
 sent to the AI, and every ticket goes to a human. With it, every new ticket is a paid call.
 
 Then start the system and create a team:
 
 ```bash
-docker compose up --build --detach --wait api worker scheduler
+docker compose up --build --detach --wait api worker scheduler reverb
 docker compose exec api php artisan team:create Acme Ana ana@acme.example
 ```
 
@@ -33,8 +34,8 @@ curl -H "Authorization: Bearer <token>" http://localhost:8086/api/tickets/1
 
 Sending `message-1` again returns the same ticket. Sending it with another text returns `409`.
 
-The ports 8086, 3307 and 6380 are open only on this computer. `API_PORT`, `MYSQL_PORT` and
-`REDIS_PORT` change them. With `HORIZON_DASHBOARD=true` in `.env` the queue can be watched on
+The ports 8086, 8087, 3307, 6380 and 7701 are open only on this computer. `API_PORT`,
+`REVERB_PORT`, `MYSQL_PORT`, `REDIS_PORT` and `MEILI_PORT` change them. With `HORIZON_DASHBOARD=true` in `.env` the queue can be watched on
 http://localhost:8086/horizon. That page has no login, so it is off by default.
 
 ## The webhook
@@ -94,6 +95,39 @@ the reservation stays until the day is over: a team may stop a little early, but
 A job can run twice, for example when a worker dies between the answer and storing it. Then the
 call is paid twice, and both are in the budget. The result is still stored only once.
 
+## The work of the agents
+
+Every request needs the API token. A ticket of another team answers `404`, like one that does not exist.
+
+| Request | What it does |
+|---|---|
+| `GET /api/tickets` | The tickets of the team. Filters: `status`, `priority`, `category`, `assigned_to`, `search`, `per_page` |
+| `GET /api/tickets/{id}` | One ticket with its replies |
+| `PATCH /api/tickets/{id}` | Changes `status` (`open`, `waiting`, `resolved`), `priority` or `assigned_to` |
+| `POST /api/tickets/{id}/reply` | Sends `body`, or the suggested reply when there is no `body` |
+| `GET /api/usage` | Calls, tokens and cost of the AI per day, for 30 days |
+
+- **A reply is stored once.** It needs an `Idempotency-Key` header. The same key and text again
+  return the first reply, and another text returns `409`. The mail goes only to the log, never to a
+  customer: `docker compose logs worker` shows it. If a worker dies between sending the mail and
+  noting that it was sent, the mail goes out twice.
+- **The first reply has a deadline:** 1 hour for P1, 4 for P2, a day for P3 and 3 days for P4, counted
+  from the arrival. Without a priority it is 4 hours. A command marks late tickets every minute.
+- **Live events** are `TicketCreated`, `TicketTriaged`, `TicketAssigned` and `SlaBreached` on the
+  private channel `teams.{id}`, for any Pusher client on port 8087 with the key `triagedesk`. They have
+  no text of the customer. An event can get lost, for example when Redis is down, so a client should
+  read the list again after it connects.
+- **The search never decides who sees what.** Meilisearch returns only numbers, and the tickets are
+  read from the database with the check of the team. It considers the 200 best matches, and it is
+  a moment behind the database. When it is down, a search returns `503` and everything else works.
+- **The last change wins** when two agents change the same field at once.
+
+If the index is lost or tickets are missing in it, this fills it again:
+
+```bash
+docker compose exec api php artisan scout:import "App\\Models\\Ticket"
+```
+
 ## Tests
 
 ```bash
@@ -102,8 +136,10 @@ scripts/check.sh
 
 It runs the style check, static analysis, the search for known vulnerabilities, the tests on a
 real MySQL, and a check that starts the whole system on an empty database and sends the same
-message 20 times at once. One more check breaks things on purpose: it kills a worker during a call,
-stops Redis, and starts more work than the limits allow. It takes about two minutes. A small fake server answers instead of the AI, so no check costs money.
+message 20 times at once. There a real WebSocket client listens for the events, and the search and
+the mails are checked too. One more check breaks things on purpose: it kills a worker during a call,
+stops Redis, and starts more work than the limits allow. It takes about two minutes. A small fake server answers instead of the AI, so no
+check costs money.
 CI runs the same script.
 
 ## License

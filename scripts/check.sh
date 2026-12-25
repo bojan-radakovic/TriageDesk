@@ -25,7 +25,8 @@ vulnerable() { in_image 'composer audit --locked'; }
 
 # A project of its own, so a running system and its data are not touched.
 own_project() {
-  export MYSQL_PASSWORD=check MYSQL_PORT=0 API_PORT=0 REDIS_PORT=0
+  export MYSQL_PASSWORD=check MYSQL_PORT=0 API_PORT=0 REDIS_PORT=0 MEILI_PORT=0 REVERB_PORT=0
+  export MEILI_MASTER_KEY=check-check-check-check REVERB_APP_SECRET=check
   export ANTHROPIC_API_KEY=fake ANTHROPIC_URL=http://fake-ai:8080/v1
   export APP_KEY=base64:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=
   export COMPOSE_PROJECT_NAME="triagedesk-check-$1-$$" COMPOSE_ENV_FILES=/dev/null
@@ -39,14 +40,14 @@ test() (
   docker compose --profile tools run --rm --quiet-pull test
 )
 
-fail() { echo "$1"; docker compose --profile tools logs --tail 40 api worker scheduler fake-ai; exit 1; }
+fail() { echo "$1"; docker compose --profile tools logs --tail 40 api worker scheduler reverb fake-ai; exit 1; }
 
 sql() { docker compose exec -T mysql mysql --user=triagedesk --password=check --batch --skip-column-names triagedesk -e "$1" 2>/dev/null; }
 
 # Starts the whole system on an empty database.
 compose() (
   own_project compose
-  docker compose --profile tools up --build --detach --wait --quiet-pull api worker scheduler fake-ai || { docker compose logs; exit 1; }
+  docker compose --profile tools up --build --detach --wait --quiet-pull api worker scheduler reverb fake-ai || { docker compose logs; exit 1; }
   API_URL="http://$(docker compose port api 8080)"
   export API_URL
 
@@ -60,7 +61,8 @@ compose() (
   pids=()
   for i in {1..20}; do scripts/send.sh "$team" "$secret" m1 >"$answers/$i" & pids+=($!); done
   for pid in "${pids[@]}"; do wait "$pid" || fail "a request got no answer"; done
-  [ "$(sort -u "$answers"/*)" = '{"id":1} 202' ] || { sort "$answers"/* | uniq -c; fail "want the same answer 20 times"; }
+  first=$(sql 'SELECT id FROM tickets') # not always 1, because a refused insert also uses a number
+  [ "$(sort -u "$answers"/*)" = "{\"id\":$first} 202" ] || { sort "$answers"/* | uniq -c; fail "want the same answer 20 times"; }
   [ "$(sql 'SELECT COUNT(*) FROM tickets')" = 1 ] || fail "want one ticket"
 
   echo "== the worker triages it, with one call to the AI"
@@ -90,11 +92,60 @@ compose() (
   [[ "$(SIGNED_AT=$(($(date +%s) - 600)) scripts/send.sh "$team" "$secret" m2)" == *' 401' ]] || fail "it was not"
 
   echo "== the agent can read the ticket"
-  curl --silent --max-time 10 -H "Authorization: Bearer $token" "$API_URL/api/tickets/1" |
+  curl --silent --max-time 10 -H "Authorization: Bearer $token" "$API_URL/api/tickets/$first" |
     grep -q '"subject":"Invoice is wrong".*"category":"billing"' || fail "it cannot"
 
   echo "== the secret is not readable in the database"
   [[ "$(sql 'SELECT webhook_secret FROM teams')" != *whsec_* ]] || fail "it is"
+
+  agent() { # <token> <method> <path> [<curl arguments>]
+    local token=$1 method=$2 path=$3
+    shift 3
+    curl --silent --max-time 10 --request "$method" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' "$@" "$API_URL/api/$path"
+  }
+  listen() { docker compose --profile tools exec -T fake-ai php tests/listen.php "$@"; }
+
+  echo "== live events reach the agents of the team, and nobody else"
+  other=$(docker compose exec -T api php artisan team:create Other Eva eva@other.example)
+  other_token=$(echo "$other" | sed -n 's/^API token: //p') other_team=$(echo "$other" | sed -n 's/^Team: //p')
+  [ "$(listen "$other_token" "$team" 1)" = refused ] || fail "another team can listen"
+  listen "$token" "$team" 15 >"$answers/live" & listeners=($!)
+  listen "$other_token" "$other_team" 15 >"$answers/other" & listeners+=($!)
+  sleep 2
+  scripts/send.sh "$team" "$secret" live 'Private words' >/dev/null
+  triaged live
+  live=$(sql "SELECT id FROM tickets WHERE external_message_id = 'live'")
+  agent "$token" PATCH "tickets/$live" --data '{"assigned_to": 1}' >/dev/null
+  sql "UPDATE tickets SET sla_due_at = '2026-01-01' WHERE external_message_id = 'live'"
+  docker compose exec -T api php artisan sla:check
+  wait "${listeners[@]}"
+  events=$(grep "\"id\":$live," "$answers/live" | cut -d' ' -f1 | sort | tr '\n' ' ')
+  [ "$events" = 'SlaBreached TicketAssigned TicketCreated TicketTriaged ' ] || { cat "$answers/live"; fail "want every event once"; }
+  grep -q '"status":"triaged".*"priority":"P2"' "$answers/live" || fail "the event does not say what changed"
+  ! grep -qE 'Private|charged|ana@' "$answers/live" || fail "the events contain text of the customer"
+  grep -q subscription_succeeded "$answers/other" && ! grep -qv '^pusher' "$answers/other" || fail "the other team got something else"
+
+  echo "== the search finds a word of the summary, but only for the own team"
+  for _ in {1..20}; do found=$(agent "$token" GET 'tickets?search=charged'); [[ "$found" == *"\"id\":$first,"* ]] && break; sleep 0.5; done
+  [[ "$found" == *"\"id\":$first,"* ]] || fail "it does not: $found"
+  [[ "$(agent "$other_token" GET 'tickets?search=charged')" == '{"data":[]'* ]] || fail "another team finds it"
+
+  echo "== the same reply 10 times at once is one mail"
+  pids=()
+  for i in {1..10}; do agent "$token" POST "tickets/$first/reply" -H 'Idempotency-Key: r1' --data '{}' >"$answers/$i" & pids+=($!); done
+  for pid in "${pids[@]}"; do wait "$pid" || fail "a request got no answer"; done
+  [ "$(for i in {1..10}; do cat "$answers/$i"; echo; done | sort -u | grep -c .)" = 1 ] && grep -q 'which invoice' "$answers/1" || fail "want the same answer 10 times"
+  sleep 3
+  [ "$(docker compose logs --no-log-prefix worker | grep -c 'Subject: Re: Invoice is wrong')" = 1 ] || fail "want one mail"
+
+  echo "== without live events and search the rest still works"
+  docker compose stop reverb meilisearch
+  scripts/send.sh "$team" "$secret" m5 >/dev/null
+  triaged m5
+  [ "$(sql "SELECT status FROM tickets WHERE external_message_id = 'm5'")" = triaged ] || fail "it does not"
+  [ "$(agent "$token" POST "tickets/$first/reply" -H 'Idempotency-Key: r2' --data '{}' --output /dev/null --write-out '%{http_code}')" = 201 ] || fail "no reply"
+  [ "$(agent "$token" GET 'tickets?search=charged' --output /dev/null --write-out '%{http_code}')" = 503 ] || fail "want 503 for the search"
+  docker compose up --detach --wait reverb meilisearch
 
   echo "== the dashboard of the queue is closed"
   [ "$(curl --silent --output /dev/null --write-out '%{http_code}' "$API_URL/horizon")" = 403 ] || fail "it is open"
@@ -112,7 +163,7 @@ compose() (
   [ "$(health)" = 200 ] || fail "not healthy again"
 
   echo "== the service must not run as root"
-  for service in api worker scheduler; do
+  for service in api worker scheduler reverb; do
     [ "$(docker compose exec -T "$service" id -u)" != 0 ] || fail "$service does"
   done
 

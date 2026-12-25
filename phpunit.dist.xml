@@ -17,6 +17,9 @@
         <server name="QUEUE_CONNECTION" value="sync"/>
         <server name="ANTHROPIC_API_KEY" value="fake"/>
         <server name="ANTHROPIC_URL" value="https://api.anthropic.com/v1"/>
+        <server name="MAIL_MAILER" value="array"/>
+        <server name="BROADCAST_CONNECTION" value="null"/>
+        <server name="SCOUT_DRIVER" value="null"/>
         <server name="TRIAGE_MODEL" value="claude-haiku-5-5"/>
     </php>
 </phpunit>

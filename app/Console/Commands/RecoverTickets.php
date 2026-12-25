@@ -19,7 +19,10 @@ class RecoverTickets extends Command
         Ticket::query()
             ->where('status', TicketStatus::New)
             ->where('created_at', '<=', now()->subHour())
-            ->update(['status' => TicketStatus::NeedsHuman, 'needs_human_reason' => NeedsHumanReason::NotTriaged]);
+            ->lazyById()
+            ->each(fn (Ticket $ticket) => $ticket->finishTriage([
+                'status' => TicketStatus::NeedsHuman, 'needs_human_reason' => NeedsHumanReason::NotTriaged,
+            ]));
 
         // A ticket whose job is still waiting is skipped, because the job is unique.
         Ticket::query()

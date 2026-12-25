@@ -3,14 +3,17 @@
 use App\Jobs\TriageTicket;
 use App\Models\Team;
 use App\Models\Ticket;
+use App\Models\User;
 use App\WebhookSignature;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Testing\TestResponse;
 use Symfony\Component\HttpFoundation\Response;
 use Tests\TestCase;
 
 use function Pest\Laravel\call;
+use function Pest\Laravel\json;
 
 pest()->beforeEach(function (): void {
     Http::preventStrayRequests();
@@ -93,6 +96,26 @@ function triage(Ticket $ticket): Ticket
     }
 
     return $ticket->refresh();
+}
+
+/** @param list<string> $abilities */
+function tokenOf(User $agent, array $abilities = ['api'], ?DateTimeInterface $expires = null): string
+{
+    return $agent->createToken('test', $abilities, $expires)->plainTextToken;
+}
+
+/**
+ * Sends a request as an agent.
+ *
+ * @param  array<string, mixed>  $data
+ * @param  array<string, string>  $headers
+ * @return TestResponse<Response>
+ */
+function agent(User $agent, string $method, string $path, array $data = [], array $headers = []): TestResponse
+{
+    Auth::forgetGuards(); // they remember the agent of the last request
+
+    return json($method, "/api/$path", $data, ['Authorization' => 'Bearer '.tokenOf($agent), ...$headers]);
 }
 
 /** The text that was sent to the model. */

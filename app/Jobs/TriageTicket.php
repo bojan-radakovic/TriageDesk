@@ -233,7 +233,7 @@ class TriageTicket implements ShouldBeUnique, ShouldQueue
     {
         $unsure = $result->confidence < $this->ticket->team->confidence_threshold;
 
-        $this->updateIfNew([
+        $this->ticket->finishTriage([
             'status' => $unsure ? TicketStatus::NeedsHuman : TicketStatus::Triaged,
             'needs_human_reason' => $unsure ? NeedsHumanReason::LowConfidence : null,
             'category' => $result->category,
@@ -247,16 +247,6 @@ class TriageTicket implements ShouldBeUnique, ShouldQueue
 
     private function leaveToHuman(NeedsHumanReason $reason): void
     {
-        $this->updateIfNew(['status' => TicketStatus::NeedsHuman, 'needs_human_reason' => $reason]);
-    }
-
-    /**
-     * An agent may have changed the ticket while the model was working. Then the agent's change stays.
-     *
-     * @param  array<string, mixed>  $values
-     */
-    private function updateIfNew(array $values): void
-    {
-        Ticket::query()->whereKey($this->ticket->id)->where('status', TicketStatus::New)->update($values);
+        $this->ticket->finishTriage(['status' => TicketStatus::NeedsHuman, 'needs_human_reason' => $reason]);
     }
 }

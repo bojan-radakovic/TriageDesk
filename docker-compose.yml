@@ -36,12 +36,30 @@ services:
       retries: 30
     restart: unless-stopped
 
+  meilisearch:
+    image: getmeili/meilisearch:v1.60
+    environment:
+      MEILI_ENV: production
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:?set it in .env, see .env.example}
+      MEILI_NO_ANALYTICS: "true"
+    ports:
+      - "127.0.0.1:${MEILI_PORT:-7701}:7700"
+    volumes:
+      - meilisearch-data:/meili_data
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--output", "/dev/null", "http://127.0.0.1:7700/health"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  # Prepares the database and the search index.
   migrate:
     build: &prod
       context: .
       target: prod
     image: ${COMPOSE_PROJECT_NAME}-app
-    command: ["php", "artisan", "migrate", "--force"]
+    command: ["sh", "-c", "php artisan migrate --force && php artisan scout:sync-index-settings"]
     environment: &service
       APP_KEY: ${APP_KEY:?set it in .env, see .env.example}
       DB_CONNECTION: mysql
@@ -61,10 +79,26 @@ services:
       TRIAGE_MODEL: ${TRIAGE_MODEL:-claude-haiku-5-5}
       TRIAGE_PER_MINUTE: ${TRIAGE_PER_MINUTE:-30}
       HORIZON_DASHBOARD: ${HORIZON_DASHBOARD:-false}
+      SCOUT_DRIVER: meilisearch
+      MEILISEARCH_HOST: http://meilisearch:7700
+      MEILISEARCH_KEY: ${MEILI_MASTER_KEY}
+      BROADCAST_CONNECTION: reverb
+      REVERB_APP_ID: triagedesk
+      REVERB_APP_KEY: triagedesk # public: every client sends it
+      REVERB_APP_SECRET: ${REVERB_APP_SECRET:?set it in .env, see .env.example}
+      REVERB_HOST: reverb
+      REVERB_PORT: 8080
+      REVERB_SCHEME: http
+      # Agents only listen. Without this one could send events to the others.
+      REVERB_APP_ACCEPT_CLIENT_EVENTS_FROM: none
+      MAIL_MAILER: log # nothing is really sent; see it with: docker compose logs worker
+      LOG_CHANNEL: stderr
     healthcheck:
       disable: true
     depends_on:
       mysql:
+        condition: service_healthy
+      meilisearch:
         condition: service_healthy
 
   api:
@@ -106,7 +140,25 @@ services:
     stop_grace_period: 170s
     restart: unless-stopped
 
-  # Runs triage:recover every minute.
+  # Sends live events to the agents.
+  reverb:
+    build: *prod
+    image: ${COMPOSE_PROJECT_NAME}-app
+    command: ["php", "artisan", "reverb:start"]
+    environment: *service
+    ports:
+      - "127.0.0.1:${REVERB_PORT:-8087}:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--output", "/dev/null", "http://127.0.0.1:8080/up"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  # Runs the commands of routes/console.php every minute.
   scheduler:
     build: *prod
     image: ${COMPOSE_PROJECT_NAME}-app
@@ -139,6 +191,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      meilisearch:
+        condition: service_healthy
     profiles: [tools]
 
   # Only for scripts/check.sh: answers instead of the real API.
@@ -156,5 +210,6 @@ services:
     profiles: [tools]
 
 volumes:
+  meilisearch-data:
   mysql-data:
   redis-data:

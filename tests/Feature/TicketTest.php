@@ -6,18 +6,13 @@ use App\Models\User;
 use function Pest\Laravel\get;
 use function Pest\Laravel\withToken;
 
-/** @param list<string> $abilities */
-function tokenOf(User $agent, array $abilities = ['api'], ?DateTimeInterface $expires = null): string
-{
-    return $agent->createToken('test', $abilities, $expires)->plainTextToken;
-}
-
 test('an agent can read a ticket of the team', function (): void {
     $ticket = Ticket::factory()->create([
         'status' => 'needs_human', 'category' => 'billing', 'priority' => 'P2', 'language' => 'en', 'summary' => 'Charged twice.',
         'suggested_reply' => 'Hello', 'triage_confidence' => 0.6, 'needs_human_reason' => 'low_confidence',
     ]);
     $agent = User::factory()->for($ticket->team)->create();
+    $reply = $ticket->replies()->create(['user_id' => $agent->id, 'idempotency_key' => 'r1', 'body' => 'Hello Ana']);
 
     withToken(tokenOf($agent))->get("/api/tickets/{$ticket->id}")->assertOk()->assertExactJson(['data' => [
         'id' => $ticket->id,
@@ -33,7 +28,12 @@ test('an agent can read a ticket of the team', function (): void {
         'suggested_reply' => 'Hello',
         'triage_confidence' => 0.6,
         'needs_human_reason' => 'low_confidence',
+        'assigned_to' => null,
+        'sla_due_at' => $ticket->sla_due_at->toJSON(),
+        'sla_breached_at' => null,
+        'first_replied_at' => null,
         'created_at' => $ticket->created_at->toJSON(),
+        'replies' => [['id' => $reply->id, 'user_id' => $agent->id, 'body' => 'Hello Ana', 'created_at' => $reply->created_at->toJSON()]],
     ]]);
 });
 
