@@ -47,7 +47,11 @@ class EvalTriage extends Command
             return self::FAILURE;
         }
 
-        $this->line(sprintf('%d tickets, model %s. This costs at most %s.', count($examples), $model, $this->usd(min($most, self::MAX_NANO_USD))));
+        // Not exact: a second question also contains what was wrong with the first answer.
+        $this->line(sprintf(
+            '%d tickets, model %s. The highest expected cost is %s, and it stops before %s.',
+            count($examples), $model, $this->usd(min($most, self::MAX_NANO_USD)), $this->usd(self::MAX_NANO_USD),
+        ));
         if (! $this->confirm('Call the real API?')) {
             $this->line('Nothing was called.');
 

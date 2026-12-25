@@ -142,7 +142,7 @@ test('without a yes nothing is called', function (string $answer): void {
 
     [$code, $output] = evaluate($answer);
 
-    expect($code)->toBe(1)->and($output)->toContain('30 tickets, model claude-haiku-5-5. This costs at most $', 'Nothing was called.');
+    expect($code)->toBe(1)->and($output)->toContain('30 tickets, model claude-haiku-5-5. The highest expected cost is $0.1546, and it stops before $1.0000.', 'Nothing was called.');
     Http::assertNothingSent();
 })->with(['no', '']);
 
