@@ -92,7 +92,6 @@ services:
       # Agents only listen. Without this one could send events to the others.
       REVERB_APP_ACCEPT_CLIENT_EVENTS_FROM: none
       MAIL_MAILER: log # nothing is really sent; see it with: docker compose logs worker
-      LOG_CHANNEL: stderr
     healthcheck:
       disable: true
     depends_on:
