@@ -22,8 +22,7 @@ readable, and ask before adding any dependency not listed here.
   `claude-haiku-5-5`, and it is a setting
 - Laravel MCP (`laravel/mcp`) for the MCP server
 - Laravel Reverb for WebSockets
-- Laravel Scout with Meilisearch for search, with `meilisearch/meilisearch-php` 1.x and
-  `http-interop/http-factory-guzzle`
+- Laravel Scout with Meilisearch for search, with `meilisearch/meilisearch-php` 1.x
 - Laravel Sanctum for API tokens
 - Pest with `pestphp/pest-plugin-laravel` for tests, Larastan for static analysis, Pint for
   code style
@@ -154,7 +153,8 @@ written to an audit log with the token's name.
 - `GET /api/tickets` with filters (status, priority, category, assigned) and pagination
 - `GET /api/tickets/{id}`
 - `PATCH /api/tickets/{id}` (status, priority, assignee)
-- `POST /api/tickets/{id}/reply` (accept or edit the suggested reply)
+- `POST /api/tickets/{id}/reply` (accept or edit the suggested reply), with an
+  `Idempotency-Key` header, so that a repeated request sends one mail
 - `GET /api/usage` (AI tokens and cost per day for the team)
 
 ## Phases and acceptance criteria
@@ -196,7 +196,8 @@ real API.
   summary, and never one of another team; a reply goes only to the log.
 
 ### Phase 5 — MCP server
-- The four tools, abilities, argument validation, audit log.
+- The four tools, abilities, argument validation, audit log. Internal notes are added here, because
+  only `add_internal_note` writes them. `GET /api/tickets/{id}` then shows them to the agents.
 - Accept, over HTTP with a real token: a client can search tickets and add a note; a token for
   team A cannot see team B's tickets; a token without the write ability cannot change
   anything; invalid arguments return a clear error; every call is in the audit log.

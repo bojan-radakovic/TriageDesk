@@ -10,7 +10,12 @@ COPY composer.json composer.lock ./
 
 # With the tools and the tests, for scripts/check.sh.
 FROM base AS dev
-RUN composer install --no-interaction --no-progress --no-scripts --no-autoloader
+# GitHub sometimes answers 429 for phpstan, and Composer gives up after some seconds. What was already
+# downloaded is not downloaded again.
+RUN for pause in 20 60 120 0; do \
+        composer install --no-interaction --no-progress --no-scripts --no-autoloader && exit 0; \
+        echo "The packages could not be installed, pause: $pause seconds"; sleep "$pause"; \
+    done; exit 1
 COPY . .
 RUN composer dump-autoload --optimize
 

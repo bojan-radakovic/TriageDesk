@@ -4,8 +4,10 @@ namespace App\Http\Controllers;
 
 use App\Enums\Channel;
 use App\Enums\TicketStatus;
+use App\Events\TicketCreated;
 use App\Jobs\TriageTicket;
 use App\Models\Team;
+use App\Sla;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
@@ -47,12 +49,13 @@ class InboundMessageController
         // The unique index decides which of two simultaneous requests creates the ticket.
         $ticket = $team->tickets()->createOrFirst(
             ['external_message_id' => $message['webhook-id']],
-            [...$fields, 'content_hash' => $hash, 'status' => TicketStatus::New],
+            [...$fields, 'content_hash' => $hash, 'status' => TicketStatus::New, 'sla_due_at' => Sla::dueAt(null, now())],
         );
 
         abort_if($ticket->content_hash !== $hash, 409, 'This webhook-id was already used for another message.');
 
         if ($ticket->wasRecentlyCreated) {
+            TicketCreated::announce($ticket);
             try {
                 TriageTicket::dispatch($ticket);
             } catch (Throwable $e) {

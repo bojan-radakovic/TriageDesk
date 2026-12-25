@@ -28,7 +28,12 @@ class TicketResource extends JsonResource
             'suggested_reply' => $this->suggested_reply,
             'triage_confidence' => $this->triage_confidence,
             'needs_human_reason' => $this->needs_human_reason,
+            'assigned_to' => $this->assigned_to,
+            'sla_due_at' => $this->sla_due_at,
+            'sla_breached_at' => $this->sla_breached_at,
+            'first_replied_at' => $this->first_replied_at,
             'created_at' => $this->created_at,
+            'replies' => $this->whenLoaded('replies', fn () => $this->replies->map->only('id', 'user_id', 'body', 'created_at')),
         ];
     }
 }

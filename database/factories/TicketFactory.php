@@ -24,6 +24,7 @@ class TicketFactory extends Factory
             'subject' => fake()->sentence(),
             'body' => fake()->paragraph(),
             'customer_email' => fake()->safeEmail(),
+            'sla_due_at' => now()->addHours(4),
         ];
     }
 }

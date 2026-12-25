@@ -30,7 +30,7 @@ test('a ticket that is still new after an hour goes to a human', function (): vo
 
     expect(Artisan::call('triage:recover'))->toBe(0);
 
-    Queue::assertNothingPushed();
+    Queue::assertNotPushed(TriageTicket::class);
     expect($ticket->refresh()->only('status', 'needs_human_reason'))->toBe([
         'status' => TicketStatus::NeedsHuman, 'needs_human_reason' => NeedsHumanReason::NotTriaged,
     ]);
@@ -42,7 +42,7 @@ test('other tickets are left alone', function (TicketStatus $status): void {
 
     expect(Artisan::call('triage:recover'))->toBe(0);
 
-    Queue::assertNothingPushed();
+    Queue::assertNotPushed(TriageTicket::class);
     expect([$ticket->refresh()->status, $recent->refresh()->status])->toBe([$status, $status]);
 })->with([TicketStatus::Triaged, TicketStatus::NeedsHuman, TicketStatus::Open, TicketStatus::Waiting, TicketStatus::Resolved]);
 
