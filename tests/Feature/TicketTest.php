@@ -13,16 +13,26 @@ function tokenOf(User $agent, array $abilities = ['api'], ?DateTimeInterface $ex
 }
 
 test('an agent can read a ticket of the team', function (): void {
-    $ticket = Ticket::factory()->create();
+    $ticket = Ticket::factory()->create([
+        'status' => 'needs_human', 'category' => 'billing', 'priority' => 'P2', 'language' => 'en', 'summary' => 'Charged twice.',
+        'suggested_reply' => 'Hello', 'triage_confidence' => 0.6, 'needs_human_reason' => 'low_confidence',
+    ]);
     $agent = User::factory()->for($ticket->team)->create();
 
     withToken(tokenOf($agent))->get("/api/tickets/{$ticket->id}")->assertOk()->assertExactJson(['data' => [
         'id' => $ticket->id,
-        'status' => 'new',
+        'status' => 'needs_human',
         'channel' => 'email',
         'subject' => $ticket->subject,
         'body' => $ticket->body,
         'customer_email' => $ticket->customer_email,
+        'category' => 'billing',
+        'priority' => 'P2',
+        'language' => 'en',
+        'summary' => 'Charged twice.',
+        'suggested_reply' => 'Hello',
+        'triage_confidence' => 0.6,
+        'needs_human_reason' => 'low_confidence',
         'created_at' => $ticket->created_at->toJSON(),
     ]]);
 });

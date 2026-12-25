@@ -1,12 +1,18 @@
 <?php
 
+use App\Jobs\TriageTicket;
 use App\Models\Team;
 use App\Models\Ticket;
 use App\WebhookSignature;
+use Illuminate\Support\Facades\Queue;
 
 use function Pest\Laravel\assertDatabaseCount;
 use function Pest\Laravel\assertDatabaseHas;
 use function Pest\Laravel\freezeSecond;
+
+beforeEach(function (): void {
+    Queue::fake();
+});
 
 test('a signed message becomes a ticket', function (): void {
     $team = Team::factory()->create();
@@ -18,6 +24,16 @@ test('a signed message becomes a ticket', function (): void {
     assertDatabaseHas('tickets', [
         ...message(), 'team_id' => $team->id, 'external_message_id' => 'm1', 'status' => 'new', 'channel' => 'email',
     ]);
+});
+
+test('only a new ticket is sent to the triage', function (): void {
+    $team = Team::factory()->create();
+
+    deliver($team);
+    deliver($team);
+    deliver($team, ['subject' => 'Something else']);
+
+    Queue::assertPushedTimes(TriageTicket::class, 1);
 });
 
 test('the signature is the one of the Standard Webhooks specification', function (): void {

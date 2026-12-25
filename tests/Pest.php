@@ -1,14 +1,20 @@
 <?php
 
+use App\Jobs\TriageTicket;
 use App\Models\Team;
+use App\Models\Ticket;
 use App\WebhookSignature;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Testing\TestResponse;
 use Symfony\Component\HttpFoundation\Response;
 use Tests\TestCase;
 
 use function Pest\Laravel\call;
 
+pest()->beforeEach(function (): void {
+    Http::preventStrayRequests();
+})->in('Feature');
 pest()->extend(TestCase::class)->use(RefreshDatabase::class)->in('Feature');
 
 /**
@@ -40,4 +46,61 @@ function deliver(Team $team, array|string $content = [], string $id = 'm1', ?int
 function message(): array
 {
     return ['subject' => 'Invoice is wrong', 'body' => 'I was charged twice.', 'customer_email' => 'ana@example.com'];
+}
+
+/**
+ * An answer of the Anthropic API.
+ *
+ * @param  array<string, mixed>|string  $changes  Fields to replace in a valid answer, or the whole text
+ * @return array<string, mixed>
+ */
+function answer(array|string $changes = [], string $stopReason = 'end_turn', int $input = 1500, int $output = 600): array
+{
+    $text = is_string($changes) ? $changes : json_encode([
+        'category' => 'billing',
+        'priority' => 'P2',
+        'language' => 'en',
+        'summary' => 'The customer was charged twice.',
+        'suggested_reply' => 'Hello, which invoice is it about?',
+        'confidence' => 0.9,
+        ...$changes,
+    ], JSON_THROW_ON_ERROR);
+
+    return [
+        'id' => 'msg_1', 'type' => 'message', 'role' => 'assistant', 'model' => 'claude-haiku-5-5',
+        'content' => $text === '' ? [] : [['type' => 'text', 'text' => $text]],
+        'stop_reason' => $stopReason,
+        'usage' => ['input_tokens' => $input, 'output_tokens' => $output],
+    ];
+}
+
+/** @param array<string, mixed> ...$answers One for every expected call, in their order */
+function fakeAi(array ...$answers): void
+{
+    $sequence = Http::sequence();
+    foreach ($answers as $answer) {
+        $sequence->push($answer);
+    }
+    Http::fake(['https://api.anthropic.com/v1/messages' => $sequence]);
+}
+
+function triage(Ticket $ticket): Ticket
+{
+    try {
+        TriageTicket::dispatch($ticket);
+    } catch (Throwable) {
+        // The queue of the tests passes an exception on after the job was marked as failed. A worker logs it.
+    }
+
+    return $ticket->refresh();
+}
+
+/** The text that was sent to the model. */
+function prompt(int $call = 0): string
+{
+    $request = Http::recorded()[$call][0] ?? null;
+    $content = data_get($request?->data(), 'messages.0.content');
+    $text = is_string($content) ? $content : data_get($content, '0.text');
+
+    return is_string($text) ? $text : '';
 }

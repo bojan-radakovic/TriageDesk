@@ -5,6 +5,7 @@
     "license": "MIT",
     "require": {
         "php": "^8.5",
+        "laravel/ai": "^1.7",
         "laravel/framework": "^13.17",
         "laravel/sanctum": "^4.5"
     },

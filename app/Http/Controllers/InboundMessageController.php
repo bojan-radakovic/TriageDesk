@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Enums\Channel;
 use App\Enums\TicketStatus;
+use App\Jobs\TriageTicket;
 use App\Models\Team;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -49,6 +50,10 @@ class InboundMessageController
         );
 
         abort_if($ticket->content_hash !== $hash, 409, 'This webhook-id was already used for another message.');
+
+        if ($ticket->wasRecentlyCreated) {
+            TriageTicket::dispatch($ticket);
+        }
 
         return new JsonResponse(['id' => $ticket->id], 202);
     }

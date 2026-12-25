@@ -1,5 +1,5 @@
 FROM dunglas/frankenphp:1-php8.5 AS base
-RUN install-php-extensions opcache pdo_mysql zip
+RUN install-php-extensions opcache pcntl pdo_mysql redis zip
 WORKDIR /app
 # Port 8080 needs no special rights, so the service does not run as root.
 ENV SERVER_NAME=:8080 LOG_CHANNEL=stderr

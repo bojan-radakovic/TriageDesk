@@ -21,6 +21,13 @@ class TicketResource extends JsonResource
             'subject' => $this->subject,
             'body' => $this->body,
             'customer_email' => $this->customer_email,
+            'category' => $this->category,
+            'priority' => $this->priority,
+            'language' => $this->language,
+            'summary' => $this->summary,
+            'suggested_reply' => $this->suggested_reply,
+            'triage_confidence' => $this->triage_confidence,
+            'needs_human_reason' => $this->needs_human_reason,
             'created_at' => $this->created_at,
         ];
     }

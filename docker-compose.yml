@@ -21,6 +21,21 @@ services:
       retries: 60
     restart: unless-stopped
 
+  redis:
+    image: redis:8.12
+    # Writes every change to the disk, so jobs that wait survive a restart.
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6380}:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
   migrate:
     build: &prod
       context: .
@@ -34,6 +49,16 @@ services:
       DB_DATABASE: triagedesk
       DB_USERNAME: triagedesk
       DB_PASSWORD: ${MYSQL_PASSWORD}
+      REDIS_HOST: redis
+      CACHE_STORE: redis
+      QUEUE_CONNECTION: redis
+      # Longer than a job may run (TriageTicket), or a second worker would start it too.
+      REDIS_QUEUE_RETRY_AFTER: 180
+      # A failed job leaves its reason in the log and on the ticket.
+      QUEUE_FAILED_DRIVER: "null"
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_URL: ${ANTHROPIC_URL:-https://api.anthropic.com/v1}
+      TRIAGE_MODEL: ${TRIAGE_MODEL:-claude-haiku-5-5}
     healthcheck:
       disable: true
     depends_on:
@@ -49,11 +74,29 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+      redis:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "--output", "/dev/null", "http://localhost:8080/up"]
       interval: 2s
       timeout: 5s
       retries: 30
+    restart: unless-stopped
+
+  worker:
+    build: *prod
+    image: ${COMPOSE_PROJECT_NAME}-app
+    command: ["php", "artisan", "queue:work", "--max-time=3600"]
+    environment: *service
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+    # Time to finish the job it is working on.
+    stop_grace_period: 160s
     restart: unless-stopped
 
   # Only for scripts/check.sh.
@@ -73,5 +116,18 @@ services:
         condition: service_healthy
     profiles: [tools]
 
+  # Only for scripts/check.sh: answers instead of the real API.
+  fake-ai:
+    build:
+      context: .
+      target: dev
+    image: ${COMPOSE_PROJECT_NAME}-dev
+    command: ["php", "-S", "0.0.0.0:8080", "tests/fake-anthropic.php"]
+    init: true
+    healthcheck:
+      disable: true
+    profiles: [tools]
+
 volumes:
   mysql-data:
+  redis-data:
