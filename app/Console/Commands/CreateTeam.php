@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Models\Team;
+use App\Models\User;
 use App\WebhookSignature;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
@@ -14,8 +15,6 @@ use Illuminate\Support\Facades\Validator;
 #[Description('Create a team with its first agent')]
 class CreateTeam extends Command
 {
-    private const int TOKEN_DAYS = 90;
-
     public function handle(): int
     {
         $validator = Validator::make($this->arguments(), [
@@ -36,13 +35,13 @@ class CreateTeam extends Command
             $team = Team::create(['name' => $this->argument('name'), 'webhook_secret' => WebhookSignature::newSecret()]);
             $agent = $team->users()->create(['name' => $this->argument('agent-name'), 'email' => $this->argument('agent-email')]);
 
-            return [$team, $agent->createToken('api', ['api'], now()->addDays(self::TOKEN_DAYS))->plainTextToken];
+            return [$team, $agent->issueToken('api', ['api'])];
         });
 
         $this->line("Team: {$team->id}");
         $this->line("Webhook secret: {$team->webhook_secret}");
         $this->line("API token: {$token}");
-        $this->line('The secret and the token are not shown again. The token works for '.self::TOKEN_DAYS.' days.');
+        $this->line('The secret and the token are not shown again. The token works for '.User::TOKEN_DAYS.' days.');
 
         return self::SUCCESS;
     }

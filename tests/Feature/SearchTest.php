@@ -1,5 +1,7 @@
 <?php
 
+use App\Enums\McpOutcome;
+use App\Models\McpCall;
 use App\Models\Ticket;
 use App\Models\User;
 use Illuminate\Support\Facades\Artisan;
@@ -106,4 +108,32 @@ test('only a change of the text goes to the index', function (): void {
 
     Ticket::query()->findOrFail($ticket->id)->update(['summary' => 'New']);
     Queue::assertPushedOn('background', MakeSearchable::class);
+});
+
+test('an AI client finds tickets of the team, at most 20 and without personal data', function (): void {
+    $agent = User::factory()->create();
+    Ticket::factory(21)->for($agent->team)->create(['subject' => 'zebra ana@example.com', 'summary' => 'About eva@example.com', 'priority' => 'P3', 'status' => 'open']);
+    $urgent = Ticket::factory()->for($agent->team)->create(['subject' => 'zebra', 'priority' => 'P1', 'status' => 'open']);
+    $waiting = Ticket::factory()->for($agent->team)->create(['subject' => 'zebra', 'priority' => 'P3', 'status' => 'waiting']);
+    Ticket::factory()->create(['subject' => 'zebra', 'priority' => 'P1', 'status' => 'open']);
+    indexed();
+
+    $all = resultOf($agent, 'search_tickets', ['query' => 'zebra', 'status' => 'open', 'priority' => 'P3']);
+    expect($all['tickets'])->toHaveCount(20)
+        ->and(data_get($all, 'tickets.0.untrusted'))->toBe(['subject' => 'zebra [email]', 'summary' => 'About [email]'])
+        ->and(data_get(resultOf($agent, 'search_tickets', ['query' => 'zebra', 'priority' => 'P1']), 'tickets.*.id'))->toBe([$urgent->id])
+        ->and(data_get(resultOf($agent, 'search_tickets', ['query' => 'zebra', 'status' => 'waiting']), 'tickets.*.id'))->toBe([$waiting->id]);
+});
+
+test('an AI client is told that the search is down', function (): void {
+    $host = config('scout.meilisearch.host');
+    config(['scout.meilisearch.host' => 'http://127.0.0.1:1']);
+    app()->forgetInstance(Client::class);
+    app()->forgetInstance(EngineManager::class);
+
+    expect(useTool(User::factory()->create(), 'search_tickets', ['query' => 'zebra']))->toBe(['error' => true, 'text' => 'The search does not work at the moment.'])
+        ->and(McpCall::query()->sole()->outcome)->toBe(McpOutcome::Failed);
+
+    config(['scout.meilisearch.host' => $host]);
+    app()->forgetInstance(Client::class);
 });

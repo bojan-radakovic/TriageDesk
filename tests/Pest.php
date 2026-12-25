@@ -118,6 +118,45 @@ function agent(User $agent, string $method, string $path, array $data = [], arra
     return json($method, "/api/$path", $data, ['Authorization' => 'Bearer '.tokenOf($agent), ...$headers]);
 }
 
+/**
+ * Every test goes over HTTP with a real token, because the test helper of the package skips the middleware.
+ *
+ * @param  array<array-key, mixed>  $params
+ * @return TestResponse<Response>
+ */
+function mcp(string $token, string $method, array $params = []): TestResponse
+{
+    Auth::forgetGuards();
+
+    return json('POST', '/mcp', ['jsonrpc' => '2.0', 'id' => 1, 'method' => $method, 'params' => $params], $token === '' ? [] : ['Authorization' => "Bearer $token"]);
+}
+
+/**
+ * @param  array<array-key, mixed>  $arguments
+ * @return array{error: bool, text: string}
+ */
+function useTool(User $agent, string $tool, array $arguments, bool $write = true): array
+{
+    $token = tokenOf($agent, $write ? ['mcp:read', 'mcp:write'] : ['mcp:read']);
+    $response = mcp($token, 'tools/call', ['name' => $tool, 'arguments' => $arguments])->assertOk();
+
+    /** @var array{error: bool, text: string} */
+    return ['error' => $response->json('result.isError') ?? $response->json('error') !== null, 'text' => $response->json('result.content.0.text') ?? $response->json('error.message')];
+}
+
+/**
+ * @param  array<array-key, mixed>  $arguments
+ * @return array<array-key, mixed>
+ */
+function resultOf(User $agent, string $tool, array $arguments): array
+{
+    $answer = useTool($agent, $tool, $arguments);
+    expect($answer['error'])->toBeFalse($answer['text']);
+
+    /** @var array<array-key, mixed> */
+    return json_decode($answer['text'], true);
+}
+
 /** The text that was sent to the model. */
 function prompt(int $call = 0): string
 {

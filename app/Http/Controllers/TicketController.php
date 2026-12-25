@@ -9,19 +9,16 @@ use App\Http\Resources\TicketResource;
 use App\Models\Ticket;
 use App\Models\User;
 use App\Sla;
+use App\TicketSearch;
 use Illuminate\Container\Attributes\CurrentUser;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
-use Meilisearch\Exceptions\ExceptionInterface;
 
 class TicketController
 {
-    /** The search returns this many best matches. The other filters choose from them. */
-    private const int MAX_MATCHES = 200;
-
     public function index(Request $request, #[CurrentUser] User $user): AnonymousResourceCollection
     {
         /** @var array{status?: string, priority?: string, category?: string, assigned_to?: int|string, search?: string, per_page?: int|string} $filters */
@@ -34,27 +31,19 @@ class TicketController
             'per_page' => ['integer', 'between:1,100'],
         ]);
 
-        $tickets = Ticket::query()
-            ->where('team_id', $user->team_id)
-            ->where(Arr::only($filters, ['status', 'priority', 'category', 'assigned_to']));
-
-        if (isset($filters['search'])) {
-            $ids = $this->search($filters['search'], $user->team_id);
-            $tickets->whereIn('id', $ids);
-            if ($ids !== []) {
-                // The best match first.
-                $tickets->orderByRaw('FIELD(id'.str_repeat(', ?', count($ids)).')', $ids);
-            }
-        }
+        $tickets = isset($filters['search'])
+            ? TicketSearch::query($filters['search'], $user->team_id)
+            : Ticket::query()->where('team_id', $user->team_id);
 
         return TicketResource::collection(
-            $tickets->orderByDesc('id')->paginate((int) ($filters['per_page'] ?? 25))->withQueryString(),
+            $tickets->where(Arr::only($filters, ['status', 'priority', 'category', 'assigned_to']))
+                ->orderByDesc('id')->paginate((int) ($filters['per_page'] ?? 25))->withQueryString(),
         );
     }
 
     public function show(Ticket $ticket): TicketResource
     {
-        return new TicketResource($ticket->load('replies'));
+        return new TicketResource($ticket->load('replies', 'notes'));
     }
 
     public function update(Request $request, Ticket $ticket): TicketResource
@@ -83,25 +72,5 @@ class TicketController
         }
 
         return new TicketResource($ticket);
-    }
-
-    /** @return list<int> */
-    private function search(string $text, int $teamId): array
-    {
-        try {
-            $keys = Ticket::search($text)->where('team_id', $teamId)->take(self::MAX_MATCHES)->keys();
-        } catch (ExceptionInterface $e) {
-            report($e);
-            abort(503, 'The search does not work at the moment.');
-        }
-
-        $ids = [];
-        foreach ($keys as $key) {
-            if (is_numeric($key)) {
-                $ids[] = (int) $key;
-            }
-        }
-
-        return $ids;
     }
 }

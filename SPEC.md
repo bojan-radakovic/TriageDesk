@@ -144,7 +144,7 @@ Tools:
 
 There is deliberately no tool that sends anything to a customer. Ticket text can contain
 instructions for the AI client too, so it is masked, marked as untrusted, and comes without the
-customer's address. Tool arguments are validated, and every call, also a refused one, is
+customer's address. The reason for a new priority is stored as an internal note. Tool arguments are validated, and every call, also a refused one, is
 written to an audit log with the token's name.
 
 ## API

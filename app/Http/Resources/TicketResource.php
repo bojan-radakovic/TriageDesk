@@ -33,6 +33,7 @@ class TicketResource extends JsonResource
             'sla_breached_at' => $this->sla_breached_at,
             'first_replied_at' => $this->first_replied_at,
             'created_at' => $this->created_at,
+            'notes' => $this->whenLoaded('notes', fn () => $this->notes->map->only('id', 'user_id', 'source', 'body', 'created_at')),
             'replies' => $this->whenLoaded('replies', fn () => $this->replies->map->only('id', 'user_id', 'body', 'created_at')),
         ];
     }

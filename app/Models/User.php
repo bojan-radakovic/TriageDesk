@@ -28,6 +28,14 @@ class User extends Authenticatable
     /** @use HasFactory<UserFactory> */
     use HasFactory;
 
+    public const int TOKEN_DAYS = 90;
+
+    /** @param list<string> $abilities */
+    public function issueToken(string $name, array $abilities): string
+    {
+        return $this->createToken($name, $abilities, now()->addDays(self::TOKEN_DAYS))->plainTextToken;
+    }
+
     /** @return BelongsTo<Team, $this> */
     public function team(): BelongsTo
     {
