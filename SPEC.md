@@ -206,11 +206,13 @@ real API.
 - `php artisan triage:eval`: runs 30 fixture tickets with expected category and priority, and
   some with injection attempts, against the real model. It prints accuracy, cost and the
   misses, and stops at $1. Run by hand, not in CI.
+  It was never run against the real model, because there is no paid key for this project. Its
+  own code is tested with fake answers.
 - A faked model can only show that the prompt and the rules are right. Whether the model resists
   an injection is measured here. A wrong but valid priority cannot be detected reliably.
 - README: what the project shows, a Mermaid diagram of the triage flow, how to run it,
   design decisions and trade-offs (why AI output is never trusted directly, fallback to
-  humans, budget, masking, idempotent webhook), the eval results, and what would change in
+  humans, budget, masking, idempotent webhook), what was not measured, and what would change in
   production (a real mail provider, per-team prompts, model routing by cost).
 
 ## Out of scope
